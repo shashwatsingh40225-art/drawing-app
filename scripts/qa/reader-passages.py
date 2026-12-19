@@ -65,14 +65,26 @@ def run(browser, size, reduced):
             navigation.get_by_role('button', name='Next page').click()
             expect(navigation).to_contain_text('Page 2 of')
     held_position = navigation.locator('.rr-position span').inner_text()
+    held_x = page.locator('iframe').first.bounding_box()['x']
+    if size['width'] < 600:
+        assert held_position.startswith('Page 2 of '), held_position
+        assert held_x < 0, 'Fixture must start the detour from a physically scrolled second column'
     menu('^Chapters$')
     page.get_by_role('button', name=re.compile('A Window Seat')).click()
     close = page.get_by_role('button', name='Close Tools')
     if close.count(): close.click()
-    expect(page.get_by_role('navigation', name='Page navigation')).to_contain_text('Chapter 2 of 3')
+    expect(frame.get_by_role('heading', name='A Window Seat')).to_be_visible()
+    expect(navigation.locator('.rr-position span')).to_have_text(re.compile(r'^Page 1 of \d+ · Chapter 2 of 3$'))
     page.get_by_role('button', name='Back to my place').click()
     expect(page.get_by_role('navigation', name='Page navigation')).to_contain_text('Chapter 1 of 3')
     expect(navigation.locator('.rr-position span')).to_have_text(held_position)
+    page.wait_for_function(
+        """x => {
+            const frame = document.querySelector('iframe[title="Book content: Before the Shutters"]');
+            return frame && Math.abs(frame.getBoundingClientRect().x - x) <= 1;
+        }""",
+        arg=held_x,
+    )
     expect(page.get_by_role('button', name='Back to my place')).to_have_count(0)
     # Fresh open, including a fresh rendition: passage mark must be reconstructed.
     page.reload(wait_until='domcontentloaded')

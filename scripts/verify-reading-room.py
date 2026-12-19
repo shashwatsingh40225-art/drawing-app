@@ -122,6 +122,18 @@ def study(browser, name, width, height):
         expect(pdf).to_have_attribute("data-page-number", "3")
         expect(pdf.locator("mark").first).to_be_visible()
         controls(page)
+        # The transparent selectable/search layer can appear before react-pdf reveals its
+        # canvas, especially on WebKit. Do not certify or capture a blank PDF page.
+        canvas = pdf.locator("canvas")
+        expect(canvas).to_be_visible(timeout=20000)
+        rendered_ink = canvas.evaluate("""c => {
+            const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+            for (let i = 0; i < pixels.length; i += 16) {
+                if (pixels[i + 3] > 200 && pixels[i] < 140 && pixels[i + 1] < 140 && pixels[i + 2] < 140) return true;
+            }
+            return false;
+        }""")
+        assert rendered_ink, "The known PDF fixture has no painted ink"
         screenshot(page, name+"-pdf-result")
         page.get_by_role("button", name="Back to my place").click()
         expect(pdf).to_have_attribute("data-page-number","1")

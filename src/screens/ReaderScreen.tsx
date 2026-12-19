@@ -85,7 +85,7 @@ export const ReaderScreen: React.FC = () => {
   // and reading sessions track — coarse enough that the progress bar/strip would otherwise sit
   // frozen for dozens of page turns within one chapter. epub.js reports pagination within the
   // section actually on screen directly on every relocation; this mirrors that for display only.
-  const [epubIntraProgress, setEpubIntraProgress] = useState<{ fraction: number; page: number; total: number } | null>(null);
+  const [observedEpubPosition, setEpubIntraProgress] = useState<{ section: number; fraction: number; page: number; total: number } | null>(null);
   const [chapterTitles, setChapterTitles] = useState<string[] | undefined>(undefined);
   // EPUB only: precise position within currentPage's spine section. `epubNav.cfi` paired with
   // `epubNav.token` requests a jump to that exact position (see EpubViewport's targetCfi/navToken);
@@ -190,6 +190,9 @@ export const ReaderScreen: React.FC = () => {
 
   const book = id ? getBookById(id) : undefined;
   const isEpub = book?.format === 'epub';
+  // A chapter selection updates currentPage optimistically. Don't display the previous
+  // chapter's folio or save it as the new chapter's position while the iframe loads.
+  const epubIntraProgress = observedEpubPosition?.section === currentPage ? observedEpubPosition : null;
   const progress = id ? getProgress(id) : undefined;
   const bookmarks = id ? getBookmarks(id) : [];
   const pageAnnotations = id ? getAnnotationsForPage(id, currentPage) : [];
@@ -433,6 +436,7 @@ export const ReaderScreen: React.FC = () => {
       const displayedTotal = Math.max(1, info.displayedTotal);
       const withinSection = (info.displayedPage - 1) / displayedTotal;
       setEpubIntraProgress({
+        section: info.sectionIndex + 1,
         fraction: (info.sectionIndex + withinSection) / sectionCount,
         page: info.displayedPage,
         total: info.displayedTotal,

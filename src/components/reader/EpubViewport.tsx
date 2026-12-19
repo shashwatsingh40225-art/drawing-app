@@ -9,6 +9,16 @@ import { useTapZones } from '../../hooks/useTapZones';
 // type to pass it through `renderTo` without an excess-property error.
 type EpubRenderOptions = Parameters<EpubBook['renderTo']>[1] & { gap?: number };
 
+// epub.js 0.3's types omit the default manager even though its rendition exposes it.
+type ColumnManager = {
+  container?: HTMLDivElement;
+  layout?: { delta: number };
+  settings?: { axis?: string; direction?: string; rtlScrollType?: string };
+  views?: { first?: () => { section?: { index?: number } } };
+  scrollTo?: (x: number, y: number, silent: boolean) => void;
+};
+type PendingNavigation = { cfi: string; steps: number; folio?: EpubFolio; waitingForColumns?: boolean };
+
 export interface EpubFolio { section: number; page: number; total: number }
 
 export interface EpubViewportHandle {
@@ -265,7 +275,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   const lastHandledNavTokenRef = useRef<number>(0);
   const spineLengthRef = useRef<number>(0);
   const currentCfiRef = useRef<string | null>(null);
-  const pendingNavigationRef = useRef<{ cfi: string; steps: number; folio?: EpubFolio } | null>(null);
+  const pendingNavigationRef = useRef<PendingNavigation | null>(null);
   // Keep the passage used for a run of appearance changes stable. Reflow changes the
   // viewport's first CFI, so anchoring each change to that new first CFI drifts backward.
   const appearanceAnchorRef = useRef<string | null>(null);
@@ -433,6 +443,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
     if (!fileUrl || !containerRef.current) return;
     let cancelled = false;
     let locationCheck: ReturnType<typeof setTimeout> | undefined;
+    let columnFrame: number | undefined;
     setIsLoading(true);
     setLoadError(null);
     lastRelocatedIndexRef.current = null;
@@ -546,62 +557,26 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
           setLoadError('Could not display this section of the book.');
           if (onLoadError) onLoadError(err);
         });
-        rendition.on('rendered', () => {
+        rendition.on('rendered', (section: { index: number }) => {
           if (cancelled) return;
           setIsLoading(false);
-          // On a cold first layout the library can report an empty visible-view list.
-          // It then never emits another location until the reader turns a page.
-          // Re-measure (don't redisplay or turn) after layout; stop on the first valid CFI.
+          // A newly rendered iframe can report an empty visible-view list while the
+          // browser lays it out. This can happen on *any* chapter change, not just open.
+          // Ask for a fresh measurement until this chapter publishes a position.
           clearTimeout(locationCheck);
           let attempts = 0;
-          const reportFirstLocation = () => {
-            if (cancelled || lastRelocatedIndexRef.current !== null || attempts++ >= 6) return;
+          const refreshLocation = () => {
+            if (cancelled || (!pendingNavigationRef.current && lastRelocatedIndexRef.current === section.index) || attempts++ >= 6) return;
             void rendition.reportLocation().catch(() => {});
-            locationCheck = setTimeout(reportFirstLocation, 160);
+            locationCheck = setTimeout(refreshLocation, 160);
           };
-          locationCheck = setTimeout(reportFirstLocation, 100);
+          locationCheck = setTimeout(refreshLocation, 100);
           const waiters = revealWaitersRef.current;
           revealWaitersRef.current = [];
           waiters.forEach((fn) => fn());
         });
 
-        // The book-wide position after every display/next/prev, whatever triggered it. This is
-        // the single source of truth for which section we're "on" — used to notify the parent
-        // only when that section actually changes, and to stop the section-jump effect below
-        // from re-displaying a section epub.js just navigated to on its own.
-        rendition.on('relocated', (location: Location) => {
-          if (cancelled) return;
-          setSelection(null);
-          const pending = pendingNavigationRef.current;
-          if (pending && location.start?.cfi && location.end?.cfi) {
-            try {
-              const compare = new EpubCFI();
-              // The last character on one screen can be the first CFI of the next.
-              // Only disambiguate with a folio when the caller verified the same layout
-              // and epub.js reports the same chapter and number of on-screen pages.
-              const saved = pending.folio;
-              const shown = location.start.displayed;
-              const sameLayout = saved && shown && location.start.index + 1 === saved.section && shown.total === saved.total;
-              if (sameLayout && shown.page !== saved.page && pending.steps < 8) {
-                pending.steps++;
-                if (shown.page < saved.page) void rendition.next(); else void rendition.prev();
-                return;
-              }
-              if (!sameLayout && pending.steps < 8 && compare.compare(pending.cfi, location.end.cfi) > 0) {
-                pending.steps++;
-                void rendition.next();
-                return;
-              }
-              if (!sameLayout && pending.steps < 8 && compare.compare(pending.cfi, location.start.cfi) < 0) {
-                pending.steps++;
-                void rendition.prev();
-                return;
-              }
-            } catch {
-              // A bad saved CFI should not stop ordinary reading.
-            }
-            pendingNavigationRef.current = null;
-          }
+        const publishLocation = (location: Location) => {
           const index = location.start.index;
           if (location.start.cfi) {
             currentCfiRef.current = location.start.cfi;
@@ -620,6 +595,89 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
           const isFirstLocation = lastRelocatedIndexRef.current === null;
           lastRelocatedIndexRef.current = index;
           if (!isFirstLocation) handlersRef.current.onPageChange(index + 1);
+        };
+
+        // epub.js can announce two columns before Chromium has expanded the scrollable
+        // extent for the newly displayed iframe. Calling rendition.next() at this point
+        // interprets the temporary one-column extent as the end of the chapter. Wait for
+        // the requested column to exist and move within this chapter, never to its neighbor.
+        const moveWithinSection = (pending: PendingNavigation, location: Location, folio: number) => {
+          const manager = (rendition as Rendition & { manager?: ColumnManager }).manager;
+          const scroller = manager?.container;
+          const delta = manager?.layout?.delta;
+          const shown = location.start.displayed;
+          const section = location.start.index;
+          if (!scroller || !delta || !shown || !manager?.scrollTo ||
+              manager.settings?.axis !== 'horizontal' || manager.views?.first?.()?.section?.index !== section ||
+              folio < 1 || folio > shown.total) return false;
+          // Same-page/last-page boundaries have the same CFI, so a saved folio can ask for
+          // a specific column rather than a "best guess" from the published CFIs.
+          const offset = (folio - 1) * delta;
+          const rtl = manager.settings?.direction === 'rtl';
+          pending.waitingForColumns = true;
+          const deadline = performance.now() + 500;
+          const finish = (moved: boolean) => {
+            pending.waitingForColumns = false;
+            if (!moved) {
+              pendingNavigationRef.current = null;
+              publishLocation(location);
+            }
+          };
+          const moveWhenReady = () => {
+            if (cancelled || pendingNavigationRef.current !== pending) return;
+            const view = manager.views?.first?.();
+            if (manager.container !== scroller || view?.section?.index !== section) {
+              finish(false);
+              return;
+            }
+            const available = scroller.scrollWidth - scroller.clientWidth;
+            // Safari/Chromium can round an integer column extent one pixel down.
+            if (available + 1 < offset) {
+              if (performance.now() >= deadline) finish(false);
+              else columnFrame = requestAnimationFrame(moveWhenReady);
+              return;
+            }
+            const clamped = Math.min(offset, available);
+            const x = !rtl ? clamped : manager.settings?.rtlScrollType === 'default' ? available - clamped : -clamped;
+            if (Math.abs(scroller.scrollLeft - x) <= 0.5) {
+              finish(false);
+              return;
+            }
+            manager.scrollTo!(x, scroller.scrollTop, true);
+            pending.steps++;
+            finish(true);
+            void rendition.reportLocation().catch(() => {});
+          };
+          columnFrame = requestAnimationFrame(moveWhenReady);
+          return true;
+        };
+
+        // The visible location, not the intended target, is the source of truth for bookmarks,
+        // progress and the recap spoiler guard. Ignore interim relocations while correcting it.
+        rendition.on('relocated', (location: Location) => {
+          if (cancelled) return;
+          setSelection(null);
+          const pending = pendingNavigationRef.current;
+          if (pending?.waitingForColumns) return;
+          if (pending && location.start?.cfi && location.end?.cfi) {
+            try {
+              const wanted = new EpubCFI(pending.cfi);
+              const shown = location.start.displayed;
+              if (shown && wanted.spinePos === location.start.index && pending.steps < 8) {
+                const saved = pending.folio;
+                const sameLayout = saved && location.start.index + 1 === saved.section && shown.total === saved.total;
+                let folio = shown.page;
+                if (sameLayout) folio = saved.page;
+                else if (wanted.compare(pending.cfi, location.end.cfi) > 0) folio++;
+                else if (wanted.compare(pending.cfi, location.start.cfi) < 0) folio--;
+                if (folio !== shown.page && moveWithinSection(pending, location, folio)) return;
+              }
+            } catch {
+              // A bad saved CFI should not stop ordinary reading.
+            }
+            pendingNavigationRef.current = null;
+          }
+          publishLocation(location);
         });
 
         // Re-implement tap zones for clicks that land inside the section's iframe (see
@@ -768,6 +826,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
       cancelled = true;
       request.abort();
       clearTimeout(locationCheck);
+      if (columnFrame !== undefined) cancelAnimationFrame(columnFrame);
       const rendition = renditionRef.current;
       const book = bookRef.current;
       renditionRef.current = null;
