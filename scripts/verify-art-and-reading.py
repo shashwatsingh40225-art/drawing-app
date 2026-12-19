@@ -77,7 +77,7 @@ def check(browser, name, width, height):
     expect(page.get_by_role("heading", name="Sign in to My Art")).to_be_visible()
     page.get_by_role("button", name="Explore demo studio").click()
     expect(page).to_have_url(re.compile(r"/my-art$"))
-    expect(page.get_by_role("heading", name="Your Sketchbook")).to_be_visible()
+    expect(page.get_by_role("heading", level=1, name="Your Sketchbook", exact=True)).to_be_visible()
     page.get_by_role("button", name=re.compile("Manage Collections")).click()
     expect(page.get_by_text("Studio Collections", exact=True)).to_be_visible()
     page.get_by_role("button", name="Close collections modal").click()
