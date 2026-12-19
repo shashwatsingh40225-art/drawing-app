@@ -1,0 +1,41 @@
+/* Kin's reader has two planes: the book itself, and the removable paper instruments. */
+.rr-toolbar,.rr-pagebar,.rr-place,.rr-passage {
+  background:var(--rr-paper,var(--color-surface)); color:var(--rr-ink,var(--color-primary));
+  border:1px solid var(--rr-rule,var(--color-border)); box-shadow:0 4px 22px rgba(49,33,34,.09);
+}
+.rr-toolbar { display:flex; gap:8px; align-items:center; width:min(calc(100% - 32px),820px);
+  margin:10px auto 0; border-radius:18px; padding:7px 10px; }
+.rr-heading {min-width:0; flex:1; line-height:1.18; padding:0 5px;}
+.rr-heading strong,.rr-position strong {font-family:var(--font-display);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rr-heading strong {font-size:clamp(.98rem,2vw,1.3rem);font-weight:600;}
+.rr-kicker {display:block;font-size:.62rem;text-transform:uppercase;letter-spacing:.15em;font-weight:700;margin-bottom:3px;}
+.rr-kicker i {font-style:normal;color:var(--color-secondary);padding:0 .25em;}
+.rr-control,.rr-chip {display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;min-width:44px;color:inherit;border-radius:12px;font-size:.82rem;font-weight:600;}
+.rr-control {background:transparent;padding:0 11px;}
+.rr-control:disabled {opacity:.32;cursor:default;}
+.rr-control:not(:disabled):hover,.rr-control[aria-pressed=true] {background:var(--rr-hover,#f1e8d9);}
+.rr-control:focus-visible,.rr-chip:focus-visible,.rr-reveal:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
+.rr-control.rr-tools {color:var(--rr-paper,var(--color-surface));background:var(--rr-ink,var(--color-primary));position:relative;}
+.rr-notice {position:absolute;top:5px;right:6px;width:7px;height:7px;border:1px solid var(--color-surface);border-radius:100%;background:var(--color-accent);}
+.rr-pagebar {position:absolute;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:43;
+  display:flex;align-items:center;gap:5px;border-radius:16px;padding:2px 4px;max-width:calc(100% - 28px);}
+.rr-position {min-width:0;text-align:center;padding:0 5px;color:inherit;line-height:1.25;}
+.rr-position strong {font-size:.91rem;max-width:min(290px,48vw);}
+.rr-position span {font-size:.72rem;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.rr-place {position:absolute;bottom:max(74px,calc(env(safe-area-inset-bottom) + 64px));left:50%;transform:translateX(-50%);z-index:44;
+  border-radius:22px;display:flex;align-items:center;max-width:95%;white-space:nowrap;}
+.rr-chip {padding:0 13px;background:transparent;}
+.rr-place .rr-control {border-left:1px solid var(--rr-rule,var(--color-border));border-top-left-radius:0;border-bottom-left-radius:0;}
+.rr-reveal {position:absolute;z-index:42;bottom:max(5px,env(safe-area-inset-bottom));right:max(8px,env(safe-area-inset-right));width:44px;height:44px;display:grid;place-items:center;color:var(--rr-ink,var(--color-primary));background:transparent;border-radius:100%;}
+.rr-reveal svg {border:1px solid var(--rr-rule,var(--color-border));width:29px;height:29px;padding:6px;border-radius:50%;background:var(--rr-paper,var(--color-surface));}
+.rr-passage {position:absolute;bottom:max(80px,calc(env(safe-area-inset-bottom) + 68px));left:50%;transform:translateX(-50%);z-index:48;
+ display:flex;align-items:center;border-radius:18px;max-width:92vw;white-space:nowrap;}
+.rr-passage .rr-chip {background:var(--rr-ink,var(--color-primary));color:var(--rr-paper,var(--color-surface));border-radius:16px;}
+.rr-reader[data-night=true] {--rr-paper:#252229;--rr-ink:#eee6df;--rr-rule:#554c54;--rr-hover:#3c3540;}
+@media (max-width:540px) {.rr-toolbar {width:calc(100% - 16px);margin-top:4px;gap:3px;padding:4px 5px;border-radius:14px;}.rr-control span {display:none;}.rr-pagebar {gap:0;}.rr-position {padding:0;}}
+@media (max-height:480px) {.rr-toolbar {margin-top:2px;padding-block:0;}.rr-pagebar {bottom:4px;}.rr-place,.rr-passage {bottom:57px;}}
+@media (prefers-reduced-motion:reduce) {.rr-reader *,.rr-reader *::before,.rr-reader *::after {animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important;}}
+
+.rr-reader[data-controls=hidden] .rr-place {bottom:max(8px,env(safe-area-inset-bottom));}
+@media (max-width:540px) {.rr-reader {--rr-epub-top:62px;--rr-epub-bottom:64px;}}
+@media (max-height:480px) {.rr-reader {--rr-epub-top:52px;--rr-epub-bottom:54px;}}

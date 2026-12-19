@@ -1,46 +1,13 @@
 import { create } from 'zustand';
-import { supabase, isSupabaseDemoMode } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
 import { Book } from '../types/book';
+import { readingSamples } from '../data/readingSamples';
+import { shelfOwner, shelfKey, usesLocalShelf as isDemoArtist, readShelfRows, onShelfChange } from '../services/readingShelf';
 
-// Demo studio account only — pre-populated so the demo has something to show.
+// Browser-only shelves retain their own imports, starting with two readable Kin editions.
 const DEMO_STORAGE_KEY = 'kin_books_demo_cache';
 // Real accounts' offline cache of their own synced books — never seeded with demo content.
 const REAL_CACHE_KEY = 'kin_books_cache';
-
-const DEMO_SEED_BOOKS: Book[] = [
-  {
-    id: 'book-seed-01',
-    user_id: 'demo-artist-01',
-    title: 'Anatomy & Dynamic Gesture Study',
-    author: 'Studio Masterclass',
-    description: 'Reference handbook on anatomical striation, kinetic gesture lines, and vertebrate silhouette proportions.',
-    file_path: '/artist-reference/art-08.jpeg', // Fallback visual for demo preview
-    file_size_bytes: 4820000,
-    format: 'pdf',
-    page_count: 24,
-    cover_thumbnail_path: '/artist-reference/art-08.jpeg',
-    tags: ['anatomy', 'gestures', 'reference'],
-    upload_date: '2026-08-22T10:00:00Z',
-    updated_at: '2026-08-22T10:00:00Z',
-    deleted_at: null,
-  },
-  {
-    id: 'book-seed-02',
-    user_id: 'demo-artist-01',
-    title: 'Clockwork Beetles & Mechanical Flora',
-    author: 'Field Notes',
-    description: 'Working sketchbook examining mechanical linkages, insect wings, and organic botanical convergence.',
-    file_path: '/artist-reference/art-17.jpeg',
-    file_size_bytes: 8190000,
-    format: 'pdf',
-    page_count: 48,
-    cover_thumbnail_path: '/artist-reference/art-17.jpeg',
-    tags: ['clockwork', 'biomechanical', 'sketchbook'],
-    upload_date: '2026-08-28T14:15:00Z',
-    updated_at: '2026-08-28T14:15:00Z',
-    deleted_at: null,
-  },
-];
 
 interface BookState {
   books: Book[];
@@ -55,51 +22,20 @@ interface BookState {
 }
 
 function loadDemoBooks(): Book[] {
-  try {
-    const raw = localStorage.getItem(DEMO_STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(DEMO_SEED_BOOKS));
-      return DEMO_SEED_BOOKS;
-    }
-    return JSON.parse(raw);
-  } catch {
-    return DEMO_SEED_BOOKS;
-  }
+  const owner = shelfOwner();
+  const saved = readShelfRows<Book>(DEMO_STORAGE_KEY);
+  const present = new Set(saved.map(book => book.id));
+  return [...saved.filter(book => !['book-seed-01', 'book-seed-02'].includes(book.id)),
+    ...readingSamples.filter(book => !present.has(book.id)).map(book => ({ ...book, user_id: owner }))];
 }
-
 function saveDemoBooks(books: Book[]) {
-  try {
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(books));
-  } catch (err) {
-    console.warn('Could not save demo books to localStorage:', err);
-  }
+  // Device imports must not report success if there is no persistent shelf entry.
+  localStorage.setItem(shelfKey(DEMO_STORAGE_KEY), JSON.stringify(books));
 }
-
-// Real accounts: read/write their own offline cache only — never seeded with demo content.
-function loadCachedBooks(): Book[] {
-  try {
-    const raw = localStorage.getItem(REAL_CACHE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
+function loadCachedBooks() { return readShelfRows<Book>(REAL_CACHE_KEY); }
 function saveCachedBooks(books: Book[]) {
-  try {
-    localStorage.setItem(REAL_CACHE_KEY, JSON.stringify(books));
-  } catch (err) {
-    console.warn('Could not save books to localStorage:', err);
-  }
-}
-
-import { useAuthStore } from './authStore';
-
-function isDemoArtist(): boolean {
-  if (isSupabaseDemoMode) return true;
-  const user = useAuthStore.getState().user;
-  if (!user || user.id.startsWith('demo-')) return true;
-  return false;
+  try { localStorage.setItem(shelfKey(REAL_CACHE_KEY), JSON.stringify(books)); }
+  catch { /* Cloud records remain authoritative when browser storage is full. */ }
 }
 
 export const useBookStore = create<BookState>((set, get) => ({
@@ -108,6 +44,7 @@ export const useBookStore = create<BookState>((set, get) => ({
   error: null,
 
   fetchBooks: async () => {
+    const owner = shelfOwner();
     set({ loading: true, error: null });
 
     if (isDemoArtist()) {
@@ -122,6 +59,7 @@ export const useBookStore = create<BookState>((set, get) => ({
         .select('*')
         .is('deleted_at', null)
         .order('upload_date', { ascending: false });
+      if (owner !== shelfOwner()) return;
 
       if (error) {
         console.warn('Supabase fetch books failed, using local cache:', error.message);
@@ -133,12 +71,14 @@ export const useBookStore = create<BookState>((set, get) => ({
       set({ books: data ?? [], loading: false });
       saveCachedBooks(data ?? []);
     } catch (err) {
+      if (owner !== shelfOwner()) return;
       const items = loadCachedBooks().filter((b) => !b.deleted_at);
       set({ books: items, loading: false });
     }
   },
 
   addBook: async (bookData) => {
+    const owner = shelfOwner();
     const now = new Date().toISOString();
     const newId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'book-' + Date.now();
 
@@ -159,7 +99,7 @@ export const useBookStore = create<BookState>((set, get) => ({
       const newBook: Book = {
         ...sanitizedBook,
         id: newId,
-        user_id: useAuthStore.getState().user?.id || 'demo-artist-01',
+        user_id: shelfOwner(),
         upload_date: now,
         updated_at: now,
         deleted_at: null,
@@ -172,12 +112,13 @@ export const useBookStore = create<BookState>((set, get) => ({
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      if (shelfOwner() !== owner || (user && user.id !== owner)) return null;
       if (!user) {
         // Fallback to local books
         const newBook: Book = {
           ...sanitizedBook,
           id: newId,
-          user_id: 'demo-artist-01',
+          user_id: shelfOwner(),
           upload_date: now,
           updated_at: now,
           deleted_at: null,
@@ -196,6 +137,7 @@ export const useBookStore = create<BookState>((set, get) => ({
         })
         .select()
         .single();
+      if (shelfOwner() !== owner) return null;
 
       if (error) {
         console.warn('Supabase book insert error, saving to local cache:', error.message);
@@ -216,11 +158,12 @@ export const useBookStore = create<BookState>((set, get) => ({
       set({ books: [data, ...get().books] });
       return data;
     } catch (err) {
+      if (shelfOwner() !== owner) return null;
       console.warn('Book upload exception, saving locally:', err);
       const newBook: Book = {
         ...sanitizedBook,
         id: newId,
-        user_id: 'demo-artist-01',
+        user_id: shelfOwner(),
         upload_date: now,
         updated_at: now,
         deleted_at: null,
@@ -233,6 +176,7 @@ export const useBookStore = create<BookState>((set, get) => ({
   },
 
   updateBook: async (id, updates) => {
+    const owner = shelfOwner();
     const now = new Date().toISOString();
 
     if (isDemoArtist()) {
@@ -253,6 +197,7 @@ export const useBookStore = create<BookState>((set, get) => ({
         .from('books')
         .update({ ...updates, updated_at: now })
         .eq('id', id);
+      if (shelfOwner() !== owner) return;
 
       if (error) {
         console.warn('Supabase update book failed, saving locally:', error.message);
@@ -268,6 +213,7 @@ export const useBookStore = create<BookState>((set, get) => ({
         ),
       });
     } catch (err) {
+      if (shelfOwner() !== owner) return;
       console.warn('Update book error:', err);
       const all = loadCachedBooks().map((b) =>
         b.id === id ? { ...b, ...updates, updated_at: now } : b
@@ -282,6 +228,7 @@ export const useBookStore = create<BookState>((set, get) => ({
   },
 
   softDeleteBook: async (id) => {
+    const owner = shelfOwner();
     const now = new Date().toISOString();
 
     if (isDemoArtist()) {
@@ -298,6 +245,7 @@ export const useBookStore = create<BookState>((set, get) => ({
         .from('books')
         .update({ deleted_at: now })
         .eq('id', id);
+      if (shelfOwner() !== owner) return;
 
       if (error) {
         console.warn('Delete book failed on Supabase, updating locally:', error.message);
@@ -309,6 +257,7 @@ export const useBookStore = create<BookState>((set, get) => ({
       saveCachedBooks(all);
       set({ books: get().books.filter((b) => b.id !== id) });
     } catch (err) {
+      if (shelfOwner() !== owner) return;
       console.warn('Delete book error:', err);
       const all = loadCachedBooks().map((b) =>
         b.id === id ? { ...b, deleted_at: now } : b
@@ -348,3 +297,5 @@ export const useBookStore = create<BookState>((set, get) => ({
     return get().books.find((b) => b.id === id);
   },
 }));
+
+onShelfChange(() => useBookStore.setState({ books: [], loading: false, error: null }));

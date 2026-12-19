@@ -12,7 +12,7 @@ export const SignUpScreen: React.FC = () => {
   const { signUp, loading, error, clearError } = useAuthStore();
   const navigate = useNavigate();
   const location = useLocation();
-  const returnUrl = (location.state as { from?: string } | null)?.from || '/my-art';
+  const returnUrl = (location.state as { from?: string } | null)?.from || '/library';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,7 +67,7 @@ export const SignUpScreen: React.FC = () => {
             letterSpacing: '-0.02em',
           }}
         >
-          Kin
+          Kin Reader
         </h1>
       </div>
 
@@ -94,7 +94,7 @@ export const SignUpScreen: React.FC = () => {
             marginBottom: '20px',
           }}
         >
-          Create Studio Account
+          Create an account
         </h2>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -116,7 +116,7 @@ export const SignUpScreen: React.FC = () => {
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="artist@studio.com"
+              placeholder="you@example.com"
               style={{
                 width: '100%',
                 padding: '10px 14px',
@@ -232,7 +232,7 @@ export const SignUpScreen: React.FC = () => {
               gap: '8px',
             }}
           >
-            <span>{loading ? 'Creating Studio...' : 'Create Account'}</span>
+            <span>{loading ? 'Creating account…' : 'Create Account'}</span>
             <ArrowRight size={16} />
           </button>
         </form>

@@ -1,7 +1,7 @@
 {
-  "name": "Kin — Kindred Artistic Expressions Discovery",
+  "name": "Kin Reader",
   "short_name": "Kin",
-  "description": "Upload your drawing and discover visually and artistically kindred artworks, sketches, and illustrations across online archives.",
+  "description": "A personal reading room for EPUB and PDF books.",
   "start_url": "/library",
   "scope": "/",
   "display": "standalone",

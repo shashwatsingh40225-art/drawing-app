@@ -1,9 +1,13 @@
-import React, { useState, useRef, useEffect } from 'react';
+import '../../lib/pdfWorker';
+import React, { forwardRef, useState, useRef, useEffect, useCallback, useMemo, useLayoutEffect, useImperativeHandle } from 'react';
 import { Document, Page, DocumentProps } from 'react-pdf';
 import { ConcentricPortal } from '../ConcentricPortal';
 import { AnnotationOverlay, PendingPin } from './AnnotationOverlay';
 import { AlertCircle, RefreshCw, BookOpen } from 'lucide-react';
 import { PageAnnotation } from '../../types/book';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
+import { BookSearchError, createPdfFinder, fittedPdfWidth, markedPdfText, readPdfOutline, type PdfOutlineItem, type PdfSearchResult } from '../../services/bookSearch';
+import './pdfReading.css';
 import { useTapZones } from '../../hooks/useTapZones';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
@@ -21,7 +25,18 @@ const PDF_LOAD_OPTIONS: DocumentProps['options'] = {
   disableRange: true,
 };
 
+export interface ReaderViewportHandle {
+  outline: (signal?: AbortSignal) => Promise<PdfOutlineItem[]>;
+  search: (query: string, signal?: AbortSignal) => Promise<PdfSearchResult[]>;
+}
+
+function isImageUrl(url: string | null) {
+  return Boolean(url && /\.(jpe?g|png|webp)$/i.test(url.split(/[?#]/)[0]));
+}
+
 interface ReaderViewportProps {
+  searchMatch?: PdfSearchResult | null;
+  onInternalLink?: (page: number) => void;
   fileUrl: string | null;
   bookId: string;
   currentPage: number;
@@ -45,7 +60,9 @@ interface ReaderViewportProps {
   onRightTap: () => void;
 }
 
-export const ReaderViewport: React.FC<ReaderViewportProps> = ({
+export const ReaderViewport = forwardRef<ReaderViewportHandle, ReaderViewportProps>(function ReaderViewport({
+  searchMatch,
+  onInternalLink,
   fileUrl,
   bookId,
   currentPage,
@@ -64,7 +81,7 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
   onLeftTap,
   onCenterTap,
   onRightTap,
-}) => {
+}, ref) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const tapZoneHandlers = useTapZones({ onLeftTap, onCenterTap, onRightTap });
@@ -82,9 +99,46 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
     }
     return 600;
   });
-  const [isLandscapePhone, setIsLandscapePhone] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.innerHeight <= 500
-  );
+  const finder = useRef<{ url: string | null; doc: PDFDocumentProxy; run: ReturnType<typeof createPdfFinder> } | null>(null);
+  // react-pdf stores its viewer (and the first onItemClick) in a ref. That first render
+  // still has totalPages=1, so capturing the parent's jump callback there would clamp
+  // every internal link to page one forever. Delegate to the current, loaded handler.
+  const linkHandler = useRef(onInternalLink);
+  useLayoutEffect(() => { linkHandler.current = onInternalLink; }, [onInternalLink]);
+  const handleInternalLink = useCallback(({pageNumber}: {pageNumber: number}) => {
+    linkHandler.current?.(pageNumber);
+  }, []);
+  const pageLayer = useRef<HTMLDivElement>(null);
+  const [pageAspect, setPageAspect] = useState<{ page: number; aspect: number } | null>(null);
+  const visibleMatch = searchMatch?.page === currentPage ? searchMatch : null;
+  const renderer = useMemo(() => {
+    if (!visibleMatch) return undefined;
+    const parts = new Map(visibleMatch.parts.map(p => [p.itemIndex, p]));
+    return ({ str, itemIndex }: { str: string; itemIndex: number }) => markedPdfText(str, parts.get(itemIndex));
+  }, [visibleMatch]);
+  const revealHit = useCallback(() => {
+    // Only move the reading surface, not the app frame; keep enough context either side.
+    const hit = pageLayer.current?.querySelector<HTMLElement>('.kin-pdf-hit');
+    const box = containerRef.current;
+    if (!hit || !box) return;
+    const rect = box.getBoundingClientRect(), target = hit.getBoundingClientRect();
+    box.scrollBy({ top: target.top - rect.top - box.clientHeight * .45,
+      left: box.scrollWidth > box.clientWidth ? target.left - rect.left - box.clientWidth * .35 : 0 });
+  }, []);
+  useImperativeHandle(ref, () => ({
+    async outline(signal) {
+      return finder.current?.url === fileUrl ? readPdfOutline(finder.current.doc, signal) : [];
+    },
+    async search(query, signal) {
+      if (isImageUrl(fileUrl)) throw new BookSearchError('This is an image study plate. It has no searchable text.');
+      if (!finder.current || finder.current.url !== fileUrl) throw new BookSearchError('Let the PDF finish opening, then search again.');
+      return finder.current.run(query, signal);
+    },
+  }), [fileUrl]);
+  useLayoutEffect(() => {
+    // A new page starts at the top even if the previous tall page was scrolled to its foot.
+    containerRef.current?.scrollTo(0, 0);
+  }, [currentPage, fileUrl]);
 
   // Measure container size and dynamically recalculate on resize and orientation change
   useEffect(() => {
@@ -92,7 +146,6 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
     if (!container) return;
 
     const updateSize = () => {
-      setIsLandscapePhone(typeof window !== 'undefined' && window.innerHeight <= 500);
       const computed = window.getComputedStyle(container);
       const padLeft = parseFloat(computed.paddingLeft) || 0;
       const padRight = parseFloat(computed.paddingRight) || 0;
@@ -126,22 +179,25 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
       window.removeEventListener('resize', updateSize);
       window.removeEventListener('orientationchange', updateSize);
     };
-  }, []);
+  }, [isChromeHidden]);
 
   // Detect if the file is an image (demo placeholder) rather than an actual PDF
-  const isImagePlaceholder =
-    fileUrl &&
-    (fileUrl.endsWith('.jpeg') ||
-      fileUrl.endsWith('.jpg') ||
-      fileUrl.endsWith('.png') ||
-      fileUrl.endsWith('.webp'));
-
-  const handleDocumentSuccess = ({ numPages }: { numPages: number }) => {
+  const isImagePlaceholder = isImageUrl(fileUrl);
+  const handleDocumentSuccess = (doc: PDFDocumentProxy) => {
+    finder.current = { url: fileUrl, doc, run: createPdfFinder(doc) };
     setLoadError(null);
-    onLoadSuccess(numPages);
+    onLoadSuccess(doc.numPages);
   };
+  const measurePage = useCallback((page: PDFPageProxy) => {
+    const {width, height} = page.getViewport({scale: 1});
+    if (width <= 0 || height <= 0) return;
+    const aspect = width / height;
+    setPageAspect(previous => previous?.page === page.pageNumber && previous.aspect === aspect
+      ? previous : {page: page.pageNumber, aspect});
+  }, []);
 
   const handleDocumentError = (err: Error) => {
+    finder.current = null;
     console.warn('PDF load error:', err);
     setLoadError(err.message || 'Could not load book document.');
     if (onLoadError) onLoadError(err);
@@ -151,21 +207,29 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
   const baseFitWidth = Math.min(containerWidth, 840);
   // When zoomed past 1.0, scale effective page width for sharp rendering & contained panning
   const effectivePageWidth = Math.round(baseFitWidth * zoomScale);
-  // Fit-to-page scales by available height instead, letting the page find its own width.
+  // Fixed-layout PDFs can mix rotated landscape plates and portrait text. Fit *both*
+  // dimensions to the actual page; setting only height silently crops wide spreads.
   const useHeightFit = fitToPage && !isImagePlaceholder;
-  const fitPageHeight = Math.max(200, Math.round(containerHeight));
-  const isOverflowing = !useHeightFit && effectivePageWidth > containerWidth;
-
-  const isCompactVertical = isChromeHidden || isLandscapePhone;
-  const bottomPadding = isChromeHidden ? '10px' : isCompactVertical ? '16px' : '80px';
-  const topPadding = isChromeHidden ? '10px' : isLandscapePhone ? '12px' : '24px';
-  const sidePadding = isChromeHidden ? '10px' : '16px';
+  const renderedWidth = useHeightFit && pageAspect?.page === currentPage
+    ? fittedPdfWidth(containerWidth - 2, containerHeight - 2, pageAspect.aspect)
+    : effectivePageWidth;
+  const isOverflowing = renderedWidth > containerWidth + 1;
+  const sidePadding = isChromeHidden ? '8px' : 'clamp(10px, 2vw, 22px)';
+  const topPadding = isChromeHidden ? '8px' : 'calc(var(--kin-reader-top-space, 76px) + env(safe-area-inset-top, 0px))';
+  const bottomPadding = isChromeHidden ? '8px' : 'calc(var(--kin-reader-bottom-space, 68px) + env(safe-area-inset-bottom, 0px))';
 
   return (
     <div
+      className="kin-pdf-viewport"
       ref={containerRef}
-      onPointerDown={tapZoneHandlers.onPointerDown}
-      onPointerUp={tapZoneHandlers.onPointerUp}
+      onPointerDown={e => {
+        if (e.target instanceof Element && e.target.closest('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')) return;
+        tapZoneHandlers.onPointerDown(e);
+      }}
+      onPointerUp={e => {
+        if (e.target instanceof Element && e.target.closest('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')) return;
+        tapZoneHandlers.onPointerUp(e);
+      }}
       style={{
         flex: 1,
         width: '100%',
@@ -180,7 +244,7 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
         // margin a print-formatted PDF bakes in is split evenly above/below rather than dumped
         // entirely below the text (the "misaligned" look). A page taller than the viewport still
         // scrolls normally either way.
-        justifyContent: isChromeHidden ? 'center' : 'flex-start',
+        justifyContent: 'flex-start',
         padding: `${topPadding} ${sidePadding} ${bottomPadding} ${sidePadding}`,
         backgroundColor: nightMode ? '#18181a' : 'var(--color-background)',
         WebkitOverflowScrolling: 'touch',
@@ -200,7 +264,7 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
             padding: '20px',
             textAlign: 'center',
             position: 'relative',
-            margin: isOverflowing ? '0 0 32px 0' : '0 auto 32px auto',
+            margin: isChromeHidden ? 'auto' : isOverflowing ? '0' : '0 auto',
             flexShrink: 0,
             boxSizing: 'border-box',
             filter: nightMode ? 'invert(0.92) hue-rotate(180deg)' : 'none',
@@ -246,9 +310,9 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
         /* Real PDF Document via react-pdf */
         <div
           style={{
-            width: useHeightFit ? 'auto' : `${effectivePageWidth}px`,
-            maxWidth: useHeightFit || zoomScale <= 1 ? '100%' : 'none',
-            margin: isOverflowing ? '0 0 32px 0' : `0 auto ${isChromeHidden ? '0' : '32px'} auto`,
+            width: `${renderedWidth}px`,
+            maxWidth: isOverflowing ? 'none' : '100%',
+            margin: isChromeHidden || useHeightFit ? 'auto' : isOverflowing ? '0' : '0 auto',
             flexShrink: 0,
             boxSizing: 'border-box',
             filter: nightMode ? 'invert(0.92) hue-rotate(180deg)' : 'none',
@@ -258,6 +322,9 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
             key={reloadKey}
             file={fileUrl}
             options={PDF_LOAD_OPTIONS}
+            onItemClick={onInternalLink ? handleInternalLink : undefined}
+            externalLinkTarget="_blank"
+            externalLinkRel="noopener noreferrer"
             onLoadSuccess={handleDocumentSuccess}
             onLoadError={handleDocumentError}
             loading={
@@ -310,6 +377,7 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
           >
             <div
               key={currentPage}
+              ref={pageLayer}
               className={`reader-reading-layer page-turn-transition${isChromeHidden ? ' reader-reading-layer--immersive' : ''}`}
               style={{
                 width: '100%',
@@ -318,7 +386,10 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
             >
               <Page
                 pageNumber={currentPage}
-                {...(useHeightFit ? { height: fitPageHeight } : { width: effectivePageWidth })}
+                width={renderedWidth}
+                onLoadSuccess={measurePage}
+                customTextRenderer={renderer}
+                onRenderTextLayerSuccess={visibleMatch ? revealHit : undefined}
                 renderTextLayer={true}
                 renderAnnotationLayer={true}
                 // iPad Safari/WebKit throws inside pdf.js's getTextContent() for some PDFs (a
@@ -357,4 +428,4 @@ export const ReaderViewport: React.FC<ReaderViewportProps> = ({
       )}
     </div>
   );
-};
+});

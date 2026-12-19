@@ -10,6 +10,7 @@ const outdir = join(root, 'node_modules', '.cache', 'kin-tests');
 
 await build({
   entryPoints: {
+    bookSearch: join(root, 'src/services/bookSearch.ts'),
     readingSessionLogic: join(root, 'src/services/readingSessionLogic.ts'),
     recap: join(root, 'api/recap.ts'),
     ppTimeline: join(root, 'src/features/ppMode/ppTimeline.ts'),

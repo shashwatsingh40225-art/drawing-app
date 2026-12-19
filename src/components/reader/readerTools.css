@@ -1,0 +1,34 @@
+.kin-tools-sheet{position:fixed;inset:0 0 0 auto;z-index:1000;display:flex;flex-direction:column;width:min(378px,94vw);background:var(--color-surface);color:var(--color-text-primary);border-inline-start:1px solid var(--color-border);box-shadow:-8px 0 40px #2518261f;user-select:none;isolation:isolate;animation:kin-tool-in .18s ease-out}
+@keyframes kin-tool-in{from{transform:translateX(10px);opacity:.4}to{transform:translateX(0);opacity:1}}
+.kin-tools-head{display:flex;align-items:center;gap:8px;padding:calc(21px + env(safe-area-inset-top,0px)) 18px 17px;border-bottom:1px solid var(--color-border);flex-shrink:0}
+.kin-tools-title{flex:1;min-width:0}
+.kin-tools-title>span,.kin-page-navigator h3,.kin-page-navigator label{font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;font-weight:700;color:var(--color-text-secondary)}
+.kin-tools-title h2{font:600 1.65rem/1.2 var(--font-display);margin:4px 0 0;letter-spacing:-.025em;color:var(--color-primary)}
+.kin-tools-title h2:focus{outline:none}
+.kin-tools-head button,.kin-page-range button{width:44px;height:44px;display:grid;place-items:center;border:1px solid var(--color-border);background:transparent;color:var(--color-primary);border-radius:50%;flex-shrink:0;cursor:pointer}
+.kin-tools-sheet button:focus-visible,.kin-tools-sheet input:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.kin-tools-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 18px calc(20px + env(safe-area-inset-bottom,0px))}
+.kin-tools-menu{display:flex;flex-direction:column;gap:4px}
+.kin-tools-menu>button{min-height:51px!important;background:transparent!important;border:0!important;border-bottom:1px solid var(--color-border-subtle)!important;border-radius:2px!important}
+.kin-tools-menu>button:is(:hover,:focus-visible){background:var(--color-surface-elevated)!important}
+.kin-bookmark-jump{flex:1;min-width:0;min-height:44px;text-align:start;background:transparent;border:0;color:inherit;cursor:pointer}
+.kin-bookmark-jump+button{min-width:40px;min-height:44px}
+.kin-page-navigator{display:grid;gap:20px}
+.kin-page-navigator h3,.kin-page-navigator label{display:block;margin:0 0 9px}
+.kin-find-line,.kin-page-range{display:flex;align-items:center;gap:8px}
+.kin-find-line input{min-width:0;max-width:118px;width:100%;height:44px;background:var(--color-surface-elevated);border:1px solid var(--color-border);color:var(--color-text-primary);border-radius:8px;padding:0 10px;font:inherit}
+.kin-find-line>span{font-size:.85rem;color:var(--color-text-secondary);flex:1}
+.kin-find-action{min-height:44px;border:0;border-radius:10px;background:var(--color-primary);color:var(--color-text-on-dark);display:flex;align-items:center;gap:7px;padding:0 14px;cursor:pointer}
+.kin-outline-row{width:100%;display:flex;align-items:center;gap:12px;min-height:44px;background:transparent;border:0;border-bottom:1px solid var(--color-border-subtle);color:var(--color-text-primary);text-align:start;cursor:pointer}
+.kin-outline-row span{flex:1;font:500 .96rem/1.4 var(--font-display)}
+.kin-outline-row small{color:var(--color-text-secondary);font-variant-numeric:tabular-nums}
+.kin-page-range{margin-bottom:9px}
+.kin-page-range h3{flex:1;margin:0}
+.kin-page-range button{width:40px;height:40px}
+.kin-page-range button:disabled{opacity:.35;cursor:default}
+.kin-page-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.kin-page-grid button{position:relative;border:1px solid var(--color-border);border-radius:8px;min-height:45px;color:var(--color-text-primary);background:var(--color-surface-elevated);cursor:pointer;font:500 1.05rem var(--font-display)}
+.kin-page-grid button[aria-current=page]{background:var(--color-primary);color:var(--color-text-on-dark)}
+.kin-page-grid button svg{position:absolute;top:5px;right:6px}
+@media(prefers-reduced-motion:reduce){.kin-tools-sheet{animation:none}}
+.rr-reader[data-night=true] .kin-tools-sheet{--color-surface:#262329;--color-surface-elevated:#302c33;--color-primary:#eee6df;--color-text-primary:#eee6df;--color-text-secondary:#cdc0c2;--color-text-muted:#c3b5b9;--color-text-on-dark:#251f25;--color-secondary:#e3ad8d;--color-border:#574e57;--color-border-subtle:#49424a;--color-error:#ffaaa0}

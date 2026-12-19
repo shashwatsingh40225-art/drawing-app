@@ -1,7 +1,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import ePub, { Book as EpubBook, Rendition, Contents, Location, NavItem, EpubCFI } from 'epubjs';
 import { ConcentricPortal } from '../ConcentricPortal';
-import { AlertCircle, RefreshCw, BookOpen } from 'lucide-react';
+import { AlertCircle, RefreshCw, BookOpen, Highlighter, X } from 'lucide-react';
 import { useTapZones } from '../../hooks/useTapZones';
 
 // epub.js's bundled RenditionOptions type omits `gap` (a real, documented rendition setting —
@@ -9,13 +9,15 @@ import { useTapZones } from '../../hooks/useTapZones';
 // type to pass it through `renderTo` without an excess-property error.
 type EpubRenderOptions = Parameters<EpubBook['renderTo']>[1] & { gap?: number };
 
+export interface EpubFolio { section: number; page: number; total: number }
+
 export interface EpubViewportHandle {
   /** Turn one on-screen page backward/forward — the single source of truth for turning, used by
    *  the parent when a page-turn is requested from outside this component (e.g. a keyboard
    *  shortcut firing while focus is on the outer chrome, not the book's own iframe). */
   prev: () => void;
   next: () => void;
-  search: (query: string) => Promise<EpubSearchResult[]>;
+  search: (query: string, signal?: AbortSignal) => Promise<EpubSearchResult[]>;
 }
 
 export interface EpubSearchResult {
@@ -35,11 +37,16 @@ interface EpubViewportProps {
    *  token forces the jump even when `currentPage` itself didn't change (e.g. a bookmark inside
    *  the section already on screen). */
   targetCfi?: string | null;
+  targetFolio?: EpubFolio;
   navToken?: number;
   zoomScale: number;
   fontFamily?: 'publisher' | 'serif' | 'sans';
   lineHeight?: number;
   searchHighlightCfi?: string | null;
+  /** Stable range CFIs stored as ordinary bookmarks, compatible with the existing local/cloud schema. */
+  passageCfis?: string[];
+  onSavePassage?: (cfi: string, section: number, quote: string) => Promise<void>;
+  onFollowReference?: () => void;
   onLoadSuccess: (numPages: number) => void;
   onLoadError?: (error: Error) => void;
   isChromeHidden?: boolean;
@@ -114,7 +121,7 @@ const REVEAL_FALLBACK_MS = 1500;
 // in the same animation frame, and without this a toggle could still cost two destructive
 // iframe resizes back to back instead of one debounced one.
 const RESIZE_DEBOUNCE_MS = 250;
-const COMMAND_KEYS = new Set(['+', '=', '-', '_', '0', 'b', 'B', 'Escape']);
+const COMMAND_KEYS = new Set(['+', '=', '-', '_', '0', 'b', 'B', 'm', 'M', 'Escape']);
 
 /** Depth-first flatten of the TOC, in document order. Defensive against a missing/malformed
  *  navigation object (no NCX/NAV document, or a parse failure) instead of throwing. */
@@ -188,11 +195,15 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   fileUrl,
   currentPage,
   targetCfi = null,
+  targetFolio,
   navToken = 0,
   zoomScale,
   fontFamily = 'publisher',
   lineHeight = 1.5,
   searchHighlightCfi = null,
+  passageCfis = [],
+  onSavePassage,
+  onFollowReference,
   onLoadSuccess,
   onLoadError,
   isChromeHidden = false,
@@ -214,15 +225,26 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [selection, setSelection] = useState<{ cfi: string; section: number; quote: string } | null>(null);
+  const [savingPassage, setSavingPassage] = useState(false);
+  const [passageError, setPassageError] = useState(false);
+  const appliedPassages = useRef(new Set<string>());
+  const selectedContents = useRef<Contents | null>(null);
+  const clearSelection = () => {
+    selectedContents.current?.window?.getSelection()?.removeAllRanges();
+    selectedContents.current = null;
+    setSelection(null);
+    setPassageError(false);
+  };
 
   // epub.js renders each section into its own iframe, a separate browsing context whose clicks,
   // touches and keypresses never bubble to the outer div — so the outer tap zone below only ever
   // sees taps that land on the padding around the iframe, never on the book text itself. Kept
   // fresh by a ref since the mount effect below (which wires the iframe-side listeners) only
   // re-runs when the file changes, not on every render.
-  const handlersRef = useRef({ onPageChange, onLocationChange, onIntraSectionProgress, onLeftTap, onCenterTap, onRightTap, onActivity, onKeyCommand });
+  const handlersRef = useRef({ onPageChange, onLocationChange, onIntraSectionProgress, onLeftTap, onCenterTap, onRightTap, onActivity, onKeyCommand, onFollowReference });
   useEffect(() => {
-    handlersRef.current = { onPageChange, onLocationChange, onIntraSectionProgress, onLeftTap, onCenterTap, onRightTap, onActivity, onKeyCommand };
+    handlersRef.current = { onPageChange, onLocationChange, onIntraSectionProgress, onLeftTap, onCenterTap, onRightTap, onActivity, onKeyCommand, onFollowReference };
   });
 
   // Read inside the iframe's own event listeners (registered once, on file load), which would
@@ -243,7 +265,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   const lastHandledNavTokenRef = useRef<number>(0);
   const spineLengthRef = useRef<number>(0);
   const currentCfiRef = useRef<string | null>(null);
-  const pendingNavigationRef = useRef<{ cfi: string; steps: number } | null>(null);
+  const pendingNavigationRef = useRef<{ cfi: string; steps: number; folio?: EpubFolio } | null>(null);
   // Keep the passage used for a run of appearance changes stable. Reflow changes the
   // viewport's first CFI, so anchoring each change to that new first CFI drifts backward.
   const appearanceAnchorRef = useRef<string | null>(null);
@@ -282,12 +304,8 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   // (no new iframe is created), so a short fallback timer reveals it instead.
   const animateTurn = (action: () => Promise<void> | void) => {
     const el = containerRef.current;
-    if (!el) {
-      try {
-        void action();
-      } catch (err) {
-        console.warn('Page turn failed:', err);
-      }
+    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      void Promise.resolve().then(action).catch((err) => console.warn('Page turn failed:', err));
       return;
     }
     el.style.transition = `opacity ${PAGE_TURN_MS}ms ease`;
@@ -296,6 +314,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
     const reveal = () => {
       if (revealed) return;
       revealed = true;
+      revealWaitersRef.current = revealWaitersRef.current.filter((fn) => fn !== reveal);
       requestAnimationFrame(() => {
         if (el) el.style.opacity = '1';
       });
@@ -350,16 +369,18 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   useImperativeHandle(ref, () => ({
     prev: turnPrev,
     next: turnNext,
-    search: async (query: string): Promise<EpubSearchResult[]> => {
+    search: async (query: string, signal?: AbortSignal): Promise<EpubSearchResult[]> => {
       const book = bookRef.current;
       if (!book || query.trim().length < 2) return [];
       const results: EpubSearchResult[] = [];
       for (let index = 0; index < spineLengthRef.current && results.length < 80; index++) {
+        if (signal?.aborted || bookRef.current !== book) break;
         const section = book.spine.get(index);
         if (!section) continue;
         const wasLoaded = Boolean(section.document);
         try {
           await section.load(book.load.bind(book));
+          if (signal?.aborted || bookRef.current !== book) break;
           const matches = section.find(query.trim()) as unknown as { cfi: string; excerpt: string }[];
           for (const match of matches) {
             if (results.length >= 80) break;
@@ -390,8 +411,11 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   // dimensions keeps every resize() call self-contained.
   const resizeRendition = () => {
     const el = containerRef.current;
-    const rendition = renditionRef.current as unknown as { resize?: (w?: number, h?: number, cfi?: string) => void } | null;
-    if (!el || !rendition?.resize) return;
+    const rendition = renditionRef.current as unknown as { resize?: (w?: number, h?: number, cfi?: string) => void; manager?: { stage?: unknown } } | null;
+    // renderTo() returns before the queued manager attach creates its stage. A
+    // ResizeObserver notification can arrive during that gap (notably on a cold phone).
+    // The initial render reads the actual dimensions itself, so no resize is lost here.
+    if (!el || !rendition?.resize || !rendition.manager?.stage) return;
     // Integer pixels (clientWidth/clientHeight), not the fractional getBoundingClientRect —
     // passing a fractional width here would make epub.js lay its columns out against that
     // fractional step while the click handler above measures the integer clientWidth, drifting
@@ -408,9 +432,15 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   useEffect(() => {
     if (!fileUrl || !containerRef.current) return;
     let cancelled = false;
+    let locationCheck: ReturnType<typeof setTimeout> | undefined;
     setIsLoading(true);
     setLoadError(null);
     lastRelocatedIndexRef.current = null;
+    setSelection(null);
+    setPassageError(false);
+    selectedContents.current = null;
+    appliedPassages.current = new Set();
+    searchHighlightRef.current = null;
     spineLengthRef.current = 0;
     // Captured once, at the render that opened this file — the position to restore to, if any.
     const openCfi = targetCfi;
@@ -419,16 +449,19 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
     // IndexedDB demo-mode cache path) and is extension-sniffed for everything else — fetching
     // the bytes ourselves and handing epub.js an ArrayBuffer sidesteps its request layer
     // entirely. Same fix in spirit as disabling range/stream fetching for the PDF path.
-    fetch(fileUrl)
+    const request = new AbortController();
+    fetch(fileUrl, { signal: request.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`Could not download this book (HTTP ${res.status}).`);
         return res.arrayBuffer();
       })
       .then((buffer) => {
         if (cancelled) return;
-        const book = ePub(buffer);
+        // Opening through the constructor hides rejected ZIP/container parses behind an event,
+        // leaving book.ready pending and a broken file on the spinner forever.
+        const book = ePub();
         bookRef.current = book;
-        return book.ready.then(() => book);
+        return book.open(buffer).then(() => book.ready).then(() => book);
       })
       .then((book) => {
         if (cancelled) {
@@ -477,6 +510,36 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
           rendition.themes.font(fontFamily === 'serif' ? 'Georgia, Cambria, serif' : 'Arial, Helvetica, sans-serif');
         }
 
+        // Contents live in a separate browsing context. Handle its selection here rather
+        // than reading window.getSelection() on the application document.
+        rendition.on('selected', (cfi: string, contents: Contents) => {
+          if (cancelled) return;
+          const quote = contents.window.getSelection()?.toString().trim();
+          if (!quote) return;
+          const parsed = new EpubCFI(cfi);
+          if (!parsed.range) return;
+          selectedContents.current = contents;
+          setPassageError(false);
+          setSelection({ cfi, section: parsed.spinePos + 1, quote });
+        });
+        rendition.hooks.content.register((contents: Contents) => {
+          const frame = contents.window.frameElement;
+          if (frame) frame.setAttribute('title', contents.document.title.trim()
+            ? `Book content: ${contents.document.title.trim()}` : 'Book content');
+          // Capture before the navigation handler replaces the old document and its exact CFI.
+          contents.document.addEventListener('click', (e) => {
+            const anchor = (e.target as Element | null)?.closest?.('a[href]');
+            const href = anchor?.getAttribute('href');
+            if (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href))
+              handlersRef.current.onFollowReference?.();
+          }, true);
+          contents.document.addEventListener('selectionchange', () => {
+            if (!cancelled && selectedContents.current === contents && !contents.window.getSelection()?.toString().trim()) {
+              selectedContents.current = null;
+              setSelection(null);
+            }
+          });
+        });
         rendition.on('displayerror', (err: Error) => {
           if (cancelled) return;
           setIsLoading(false);
@@ -486,6 +549,17 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
         rendition.on('rendered', () => {
           if (cancelled) return;
           setIsLoading(false);
+          // On a cold first layout the library can report an empty visible-view list.
+          // It then never emits another location until the reader turns a page.
+          // Re-measure (don't redisplay or turn) after layout; stop on the first valid CFI.
+          clearTimeout(locationCheck);
+          let attempts = 0;
+          const reportFirstLocation = () => {
+            if (cancelled || lastRelocatedIndexRef.current !== null || attempts++ >= 6) return;
+            void rendition.reportLocation().catch(() => {});
+            locationCheck = setTimeout(reportFirstLocation, 160);
+          };
+          locationCheck = setTimeout(reportFirstLocation, 100);
           const waiters = revealWaitersRef.current;
           revealWaitersRef.current = [];
           waiters.forEach((fn) => fn());
@@ -497,16 +571,28 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
         // from re-displaying a section epub.js just navigated to on its own.
         rendition.on('relocated', (location: Location) => {
           if (cancelled) return;
+          setSelection(null);
           const pending = pendingNavigationRef.current;
           if (pending && location.start?.cfi && location.end?.cfi) {
             try {
               const compare = new EpubCFI();
-              if (pending.steps < 8 && compare.compare(pending.cfi, location.end.cfi) > 0) {
+              // The last character on one screen can be the first CFI of the next.
+              // Only disambiguate with a folio when the caller verified the same layout
+              // and epub.js reports the same chapter and number of on-screen pages.
+              const saved = pending.folio;
+              const shown = location.start.displayed;
+              const sameLayout = saved && shown && location.start.index + 1 === saved.section && shown.total === saved.total;
+              if (sameLayout && shown.page !== saved.page && pending.steps < 8) {
+                pending.steps++;
+                if (shown.page < saved.page) void rendition.next(); else void rendition.prev();
+                return;
+              }
+              if (!sameLayout && pending.steps < 8 && compare.compare(pending.cfi, location.end.cfi) > 0) {
                 pending.steps++;
                 void rendition.next();
                 return;
               }
-              if (pending.steps < 8 && compare.compare(pending.cfi, location.start.cfi) < 0) {
+              if (!sameLayout && pending.steps < 8 && compare.compare(pending.cfi, location.start.cfi) < 0) {
                 pending.steps++;
                 void rendition.prev();
                 return;
@@ -553,6 +639,9 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
           const targetEl = event.target as HTMLElement | null;
           // A footnote or reference link in the outer thirds must navigate, not turn the page.
           if (targetEl?.closest?.('a[href]')) return;
+          // Dragging out a fresh selection also ends with a click. Don't turn a page
+          // underneath the highlighted text before the reader can save it.
+          if (contents?.window?.getSelection()?.toString().trim()) return;
           // The browser collapses a text selection on `mousedown`, before `click` fires — so by
           // the time this handler runs, a click that's purely dismissing a selection always
           // reads as "nothing selected" and would otherwise fall through to a page turn. What
@@ -590,6 +679,20 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
         // forwarded to the parent instead of being dead while focus is inside the book.
         rendition.on('keydown', (event: KeyboardEvent) => {
           handlersRef.current.onActivity?.();
+          if (event.defaultPrevented || event.altKey || event.isComposing ||
+              (event.target as Element | null)?.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+          if (event.ctrlKey || event.metaKey) {
+            if (!event.shiftKey && event.key.toLowerCase() === 'f') {
+              event.preventDefault();
+              handlersRef.current.onKeyCommand?.('FindBook');
+            }
+            return;
+          }
+          if (event.key === 'Escape' && selectedContents.current?.window?.getSelection()?.toString().trim()) {
+            event.preventDefault();
+            clearSelection();
+            return;
+          }
           if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
             event.preventDefault();
             turnPrev();
@@ -663,6 +766,8 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
 
     return () => {
       cancelled = true;
+      request.abort();
+      clearTimeout(locationCheck);
       const rendition = renditionRef.current;
       const book = bookRef.current;
       renditionRef.current = null;
@@ -696,7 +801,7 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
     lastHandledNavTokenRef.current = navToken;
     if (targetCfi) {
       appearanceAnchorRef.current = targetCfi;
-      pendingNavigationRef.current = { cfi: targetCfi, steps: 0 };
+      pendingNavigationRef.current = { cfi: targetCfi, steps: 0, folio: targetFolio };
       animateTurn(() => rendition.display(targetCfi));
       return;
     }
@@ -744,6 +849,29 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
     }
   }, [searchHighlightCfi]);
 
+  // Range marks persist independently from transient search marks. Diff them: replacing every
+  // mark at each page relocation repeatedly reparses CFIs in large, heavily annotated books.
+  useEffect(() => {
+    const rendition = renditionRef.current;
+    if (!rendition || isLoading) return;
+    const next = new Set(passageCfis);
+    for (const cfi of appliedPassages.current) {
+      if (!next.has(cfi)) {
+        rendition.annotations.remove(cfi, 'underline');
+        appliedPassages.current.delete(cfi);
+      }
+    }
+    for (const cfi of next) {
+      if (appliedPassages.current.has(cfi)) continue;
+      try {
+        rendition.annotations.underline(cfi, {}, undefined, 'kin-saved-passage', {
+          stroke: '#ac7538', 'stroke-width': '2', 'stroke-opacity': '0.9', 'mix-blend-mode': 'normal',
+        });
+        appliedPassages.current.add(cfi);
+      } catch { /* An invalid old bookmark must never prevent rendering another book. */ }
+    }
+  }, [passageCfis, isLoading]);
+
   useEffect(() => {
     renditionRef.current?.themes.select(nightMode ? 'night' : 'default');
   }, [nightMode]);
@@ -772,9 +900,9 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
   // this padding by isChromeHidden would defeat that — it resizes this component's own
   // container just the same as the flex-sizing it replaced, still triggering the expensive
   // ResizeObserver → rendition.resize() → full column reflow on every chrome toggle.
-  const topPadding = 'max(10px, env(safe-area-inset-top))';
+  const topPadding = 'calc(var(--rr-epub-top, 78px) + env(safe-area-inset-top, 0px))';
   const rightPadding = 'max(10px, env(safe-area-inset-right))';
-  const bottomPadding = 'max(10px, env(safe-area-inset-bottom))';
+  const bottomPadding = 'calc(var(--rr-epub-bottom, 70px) + env(safe-area-inset-bottom, 0px))';
   const leftPadding = 'max(10px, env(safe-area-inset-left))';
 
   return (
@@ -801,6 +929,21 @@ export const EpubViewport = forwardRef<EpubViewportHandle, EpubViewportProps>(({
         </div>
       )}
 
+      {selection && onSavePassage && (
+        <div className="rr-passage" role="group" aria-label="Selected passage"
+          onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.preventDefault()}>
+          <button type="button" className="rr-chip" disabled={savingPassage} onClick={async () => {
+            setSavingPassage(true);
+            try {
+              await onSavePassage(selection.cfi, selection.section, selection.quote);
+              clearSelection();
+            } catch { setPassageError(true); }
+            finally { setSavingPassage(false); }
+          }}><Highlighter size={15} />{savingPassage ? 'Saving…' : passageError ? 'Retry save' : 'Save passage'}</button>
+          <button type="button" className="rr-control" onClick={clearSelection} aria-label="Dismiss selection"><X size={15} /></button>
+        </div>
+      )}
       {isLoading && fileUrl && !loadError && (
         <div
           style={{

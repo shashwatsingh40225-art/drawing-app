@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, RefreshCw, Undo2, X, SlidersHorizontal } from 'lucide-react';
 import { useBookStore } from '../stores/bookStore';
 import { useReadingProgressStore } from '../stores/readingProgressStore';
 import { useBookmarkStore } from '../stores/bookmarkStore';
@@ -15,8 +15,9 @@ import { ReaderPageStrip } from '../components/reader/ReaderPageStrip';
 import { ReaderZoomStrip } from '../components/reader/ReaderZoomStrip';
 import { ReaderToolsPanel } from '../components/reader/ReaderToolsPanel';
 import { AddPinChooser } from '../components/reader/AddPinChooser';
-import { ReaderViewport } from '../components/reader/ReaderViewport';
-import { EpubViewport, EpubViewportHandle, EpubSearchResult } from '../components/reader/EpubViewport';
+import type { BookSearchResult, PdfSearchResult } from '../services/bookSearch';
+import { ReaderViewport, type ReaderViewportHandle } from '../components/reader/ReaderViewport';
+import { EpubViewport, EpubViewportHandle, type EpubFolio } from '../components/reader/EpubViewport';
 import { ReadingProgressBar } from '../components/reader/ReadingProgressBar';
 import { MemoryBridgeCard } from '../components/reader/MemoryBridgeCard';
 import { PendingPin } from '../components/reader/AnnotationOverlay';
@@ -27,6 +28,19 @@ import { Book, Bookmark, ReadingSession } from '../types/book';
 import { EpubCFI } from 'epubjs';
 
 const NO_SESSIONS: ReadingSession[] = [];
+
+/** Use only a CFI belonging to the section the deep link names. Range bookmarks
+ * open at their first character. Malformed shared links degrade to the selected section. */
+function linkedPosition(params: URLSearchParams, page: number): string | null {
+  const raw = params.get('cfi');
+  if (!raw || raw.length > 4096 || !raw.startsWith('epubcfi(/') || !raw.endsWith(')')) return null;
+  try {
+    const parsed = new EpubCFI(raw);
+    if (parsed.spinePos !== page - 1) return null;
+    if (parsed.range) parsed.collapse(true);
+    return parsed.toString();
+  } catch { return null; }
+}
 
 function recapSource(book: Book): RecapBookSource {
   return { filePath: book.file_path, title: book.title, author: book.author, format: book.format };
@@ -76,7 +90,7 @@ export const ReaderScreen: React.FC = () => {
   // EPUB only: precise position within currentPage's spine section. `epubNav.cfi` paired with
   // `epubNav.token` requests a jump to that exact position (see EpubViewport's targetCfi/navToken);
   // `currentCfi` mirrors the live position as the reader moves, for progress-saving and bookmarks.
-  const [epubNav, setEpubNav] = useState<{ token: number; cfi: string | null }>({ token: 0, cfi: null });
+  const [epubNav, setEpubNav] = useState<{ token: number; cfi: string | null; folio?: EpubFolio }>({ token: 0, cfi: null });
   const [currentCfi, setCurrentCfi] = useState<string | null>(null);
   const [searchHighlightCfi, setSearchHighlightCfi] = useState<string | null>(null);
   const [fontFamily, setFontFamily] = useState<'publisher' | 'serif' | 'sans'>(() => {
@@ -87,6 +101,9 @@ export const ReaderScreen: React.FC = () => {
     const saved = Number(localStorage.getItem('kin_epub_line_height'));
     return [1.35, 1.5, 1.75].includes(saved) ? saved : 1.5;
   });
+  const pdfViewportRef = useRef<ReaderViewportHandle>(null);
+  const [pdfMatch, setPdfMatch] = useState<PdfSearchResult | null>(null);
+  const [heldPlace, setHeldPlace] = useState<{ page: number; cfi: string | null; folio?: EpubFolio; layout: string } | null>(null);
   const epubViewportRef = useRef<EpubViewportHandle>(null);
   const [zoomScale, setZoomScale] = useState<number>(1.0);
   const [fitToPage, setFitToPage] = useState<boolean>(false);
@@ -145,6 +162,12 @@ export const ReaderScreen: React.FC = () => {
     () => typeof window !== 'undefined' && !localStorage.getItem('kin_reader_hint_seen')
   );
   const [toolsOpen, setToolsOpen] = useState<boolean>(false);
+  const [toolEntry, setToolEntry] = useState<{ start: 'menu' | 'search'; seq: number }>({ start: 'menu', seq: 0 });
+  const openBookSearch = useCallback(() => {
+    setIsChromeVisible(true);
+    setToolsOpen(true);
+    setToolEntry((prev) => ({ start: 'search', seq: prev.seq + 1 }));
+  }, []);
   const [pinChooserOpen, setPinChooserOpen] = useState<boolean>(false);
   const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
   const [bridgeSessionId, setBridgeSessionId] = useState<string | null>(null);
@@ -182,6 +205,9 @@ export const ReaderScreen: React.FC = () => {
     if (!id) return;
     userNavigatedRef.current = false;
     setChapterTitles(undefined);
+    setHeldPlace(null);
+    setPdfMatch(null);
+    setSearchHighlightCfi(null);
     setEpubIntraProgress(null);
     const saved = getProgress(id);
     const pageParam = parseInt(searchParams.get('page') ?? '', 10);
@@ -191,9 +217,10 @@ export const ReaderScreen: React.FC = () => {
     } else {
       setCurrentPage(saved?.current_page || 1);
     }
-    setCurrentCfi(hasPageParam ? null : saved?.epub_cfi ?? null);
-    setEpubNav({ token: 0, cfi: hasPageParam ? null : saved?.epub_cfi ?? null });
-    if (saved?.zoom_level) setZoomScale(saved.zoom_level);
+    const startCfi = hasPageParam ? linkedPosition(searchParams, pageParam) : saved?.epub_cfi ?? null;
+    setCurrentCfi(startCfi);
+    setEpubNav((n) => ({ token: n.token + 1, cfi: startCfi }));
+    setZoomScale(saved?.zoom_level || 1);
     const knownTotal = saved?.total_pages || getBookById(id)?.page_count;
     if (knownTotal) setTotalPages(knownTotal);
   }, [id, searchParams]);
@@ -247,6 +274,11 @@ export const ReaderScreen: React.FC = () => {
       }
       setPdfUrl(resolved);
       setLoadingUrl(false);
+    }).catch(() => {
+      if (!active) return;
+      setPdfUrl(null);
+      setLoadingUrl(false);
+      setFileError("This book's file couldn't be retrieved. Check your connection and try again.");
     });
 
     return () => {
@@ -328,14 +360,15 @@ export const ReaderScreen: React.FC = () => {
   // an external jump to a section's start (chapter select), or a string for a precise position
   // (a bookmark that carries one).
   const handlePageChange = useCallback(
-    (targetPage: number, cfi?: string | null) => {
+    (targetPage: number, cfi?: string | null, folio?: EpubFolio) => {
       setSearchHighlightCfi(null);
+      setPdfMatch(null);
       const clamped = Math.max(1, Math.min(totalPages || 1, targetPage));
       userNavigatedRef.current = true;
       setCurrentPage(clamped);
       if (cfi !== undefined) {
         setCurrentCfi(cfi);
-        setEpubNav((n) => ({ token: n.token + 1, cfi }));
+        setEpubNav((n) => ({ token: n.token + 1, cfi, folio }));
       } else {
         // An internal, section-crossing turn (epub.js already relocated there on its own — see
         // EpubViewport's 'relocated' handler, which omits `cfi` for exactly this case). Any
@@ -353,13 +386,34 @@ export const ReaderScreen: React.FC = () => {
     [id, totalPages, zoomScale, saveProgress, closeBridge]
   );
 
-  const handleSearchResult = useCallback((result: EpubSearchResult) => {
+  // A reader can follow several references and still go back to where reading was interrupted.
+  // Page turns never overwrite this anchor. A chapter number alone cannot restore an EPUB passage.
+  const layoutStamp = () => [window.innerWidth, window.innerHeight, zoomScale, fontFamily, lineHeight].join(':');
+  const holdPlace = useCallback(() => {
+    if (docLoaded) setHeldPlace((prior) => prior ?? {
+      page: currentPage, cfi: isEpub ? currentCfi : null, layout: layoutStamp(),
+      folio: isEpub && epubIntraProgress ? { section: currentPage, page: epubIntraProgress.page, total: epubIntraProgress.total } : undefined,
+    });
+  }, [docLoaded, currentPage, currentCfi, isEpub, epubIntraProgress, zoomScale, fontFamily, lineHeight]);
+
+  const jumpFromTools = (page: number, cfi?: string | null) => {
+    if (page !== currentPage || (isEpub && cfi !== currentCfi)) holdPlace();
+    handlePageChange(page, cfi);
+  };
+
+  const handleSearchResult = useCallback((result: BookSearchResult) => {
+    holdPlace();
+    if ('page' in result) {
+      handlePageChange(result.page);
+      setPdfMatch(result);
+      return;
+    }
     const point = new EpubCFI(result.cfi);
     // Navigate to the end of the match so a result split by pagination is actually visible.
     point.collapse(false);
     handlePageChange(result.section, point.toString());
     setSearchHighlightCfi(result.cfi);
-  }, [handlePageChange]);
+  }, [handlePageChange, holdPlace]);
 
   // Precise, live position as the reader moves through an EPUB (every relocation, not just
   // section crossings) — keeps resume position and the recap spoiler guard accurate to the
@@ -435,22 +489,32 @@ export const ReaderScreen: React.FC = () => {
   // 8. Bookmark toggle. EPUB: keyed on the precise on-screen CFI, not just the chapter, so
   // multiple screens within one chapter can each be bookmarked independently.
   const handleToggleBookmark = useCallback(async () => {
-    if (!id) return;
+    if (!id || !docLoaded || (isEpub && !currentCfi)) return;
     const cfi = isEpub ? currentCfi : null;
     const isBookmarked = isPageBookmarked(id, currentPage, cfi);
+    const locationName = isEpub ? (chapterTitles?.[currentPage - 1] || `Section ${currentPage}`) : `Page ${currentPage}`;
     if (isBookmarked) {
       const bm = bookmarks.find(
         (b) => b.book_id === id && b.page_number === currentPage && (cfi ? b.epub_cfi === cfi : !b.epub_cfi)
       );
       if (bm) {
         await removeBookmark(bm.id);
-        showToast({ type: 'info', message: `Bookmark on page ${currentPage} removed` });
+        showToast({ type: 'info', message: `Bookmark removed from ${locationName}` });
       }
     } else {
-      await addBookmark(id, currentPage, `Page ${currentPage} study note`, undefined, cfi);
-      showToast({ type: 'success', message: `Page ${currentPage} bookmarked` });
+      await addBookmark(id, currentPage, locationName, undefined, cfi);
+      showToast({ type: 'success', message: `${locationName} bookmarked` });
     }
-  }, [id, currentPage, isEpub, currentCfi, isPageBookmarked, bookmarks, removeBookmark, addBookmark, showToast]);
+  }, [id, docLoaded, currentPage, isEpub, currentCfi, isPageBookmarked, bookmarks, chapterTitles, removeBookmark, addBookmark, showToast]);
+
+  const savePassage = async (cfi: string, section: number, quote: string) => {
+    if (!id || !quote.trim()) return;
+    if (!bookmarks.some((b) => b.epub_cfi === cfi)) {
+      const saved = await addBookmark(id, section, quote.trim().slice(0, 250), 'secondary', cfi);
+      if (!saved) throw new Error('Could not save this passage.');
+    }
+    showToast({ type: 'success', message: 'Passage saved in Bookmarks' });
+  };
 
   // 9. Place the pending pin (note or archive reference) at a tapped point on the page
   const handlePlacePin = useCallback(
@@ -512,6 +576,13 @@ export const ReaderScreen: React.FC = () => {
         case 'B':
           void handleToggleBookmark();
           break;
+        case 'FindBook':
+          openBookSearch();
+          break;
+        case 'm':
+        case 'M':
+          toggleChromeVisible();
+          break;
         case 'Escape':
           if (bridgeSessionIdRef.current) {
             closeBridge('explicit');
@@ -520,21 +591,30 @@ export const ReaderScreen: React.FC = () => {
             setPendingPin(null);
           } else if (toolsOpen) {
             setToolsOpen(false);
+          } else {
+            setIsChromeVisible(false);
           }
           break;
         default:
           break;
       }
     },
-    [handleToggleBookmark, pinChooserOpen, pendingPin, toolsOpen, closeBridge]
+    [handleToggleBookmark, pinChooserOpen, pendingPin, toolsOpen, closeBridge, toggleChromeVisible, openBookSearch]
   );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept if user is typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      // Keep browser zoom, text fields, native buttons and open dialogs in charge of their keys.
+      if (e.defaultPrevented || e.altKey || e.isComposing) return;
+      if (e.key !== 'Escape' && e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.metaKey || e.ctrlKey) {
+        if (docLoaded && !e.shiftKey && e.key.toLowerCase() === 'f' && !pinChooserOpen && !bridgeSessionId) {
+          e.preventDefault();
+          openBookSearch();
+        }
         return;
       }
+      if ((toolsOpen || pinChooserOpen || bridgeSessionId) && e.key !== 'Escape') return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -558,6 +638,8 @@ export const ReaderScreen: React.FC = () => {
         case '0':
         case 'b':
         case 'B':
+        case 'm':
+        case 'M':
         case 'Escape':
           e.preventDefault();
           handleReaderKeyCommand(e.key);
@@ -569,7 +651,7 @@ export const ReaderScreen: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentPage, handlePageChange, isEpub, handleReaderKeyCommand]);
+  }, [currentPage, handlePageChange, isEpub, handleReaderKeyCommand, toolsOpen, pinChooserOpen, bridgeSessionId, docLoaded, openBookSearch]);
 
   // PDF only: this turns a whole page on its own. EPUB has its own independent swipe handling
   // inside EpubViewport's iframe listeners, which turns exactly one on-screen page via
@@ -608,7 +690,7 @@ export const ReaderScreen: React.FC = () => {
   const isChromeHidden = !isChromeVisible;
 
   return (
-    <div
+    <div className="rr-reader" data-night={nightMode} data-controls={isChromeVisible ? 'shown' : 'hidden'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -643,20 +725,41 @@ export const ReaderScreen: React.FC = () => {
               bookTitle={book?.title || 'Book'}
               bookId={book?.id || ''}
               isBookmarked={bookmarked}
+              canBookmark={docLoaded && (!isEpub || Boolean(currentCfi))}
               hasUnreadRecap={hasUnreadRecap}
               toolsOpen={toolsOpen}
               onToggleBookmark={handleToggleBookmark}
-              onOpenTools={() => setToolsOpen((v) => !v)}
+              onOpenTools={() => {
+                setToolEntry((prev) => ({ start: 'menu', seq: prev.seq + 1 }));
+                setToolsOpen((v) => !v);
+              }}
             />
-            <ReaderPageStrip
-              currentPage={currentPage}
-              totalPages={totalPages}
-              labelOverride={
-                isEpub && epubIntraProgress
-                  ? `Page ${epubIntraProgress.page} of ${epubIntraProgress.total} · Chapter ${currentPage} of ${totalPages}`
-                  : undefined
-              }
-            />
+          </div>
+        )}
+
+        {isChromeVisible && docLoaded && (
+          <ReaderPageStrip currentPage={currentPage} totalPages={totalPages}
+            chapter={isEpub ? chapterTitles?.[currentPage - 1] : undefined}
+            labelOverride={isEpub ? (epubIntraProgress
+              ? `Page ${epubIntraProgress.page} of ${epubIntraProgress.total} · Chapter ${currentPage} of ${totalPages}`
+              : `Chapter ${currentPage} of ${totalPages}`) : undefined}
+            atStart={currentPage <= 1 && (!isEpub || (epubIntraProgress?.page ?? 1) <= 1)}
+            atEnd={currentPage >= totalPages && (!isEpub || !epubIntraProgress || epubIntraProgress.page >= epubIntraProgress.total)}
+            onPrevious={() => isEpub ? epubViewportRef.current?.prev() : handlePageChange(currentPage - 1)}
+            onNext={() => isEpub ? epubViewportRef.current?.next() : handlePageChange(currentPage + 1)}
+          />
+        )}
+        {!isChromeVisible && !toolsOpen && (
+          <button type="button" className="rr-reveal" aria-label="Show reading controls" title="Show reading controls (M)"
+            onClick={() => { dismissTapHint(); setIsChromeVisible(true); }}><SlidersHorizontal size={15} /></button>
+        )}
+        {heldPlace && !toolsOpen && (
+          <div className="rr-place">
+            <button type="button" className="rr-chip" title={`Return to ${isEpub ? 'chapter' : 'page'} ${heldPlace.page}`} onClick={() => {
+              handlePageChange(heldPlace.page, isEpub ? heldPlace.cfi : undefined, heldPlace.layout === layoutStamp() ? heldPlace.folio : undefined);
+              setHeldPlace(null);
+            }}><Undo2 size={16} /> Back to my place</button>
+            <button type="button" className="rr-control" onClick={() => setHeldPlace(null)} aria-label="Dismiss return to place"><X size={14} /></button>
           </div>
         )}
 
@@ -700,11 +803,15 @@ export const ReaderScreen: React.FC = () => {
             fileUrl={pdfUrl}
             currentPage={currentPage}
             targetCfi={epubNav.cfi}
+            targetFolio={epubNav.folio}
             navToken={epubNav.token}
             zoomScale={zoomScale}
             fontFamily={fontFamily}
             lineHeight={lineHeight}
             searchHighlightCfi={searchHighlightCfi}
+            passageCfis={bookmarks.flatMap((b) => b.epub_cfi?.includes(',') ? [b.epub_cfi] : [])}
+            onSavePassage={savePassage}
+            onFollowReference={holdPlace}
             onLoadSuccess={handleDocumentLoadSuccess}
             onChaptersLoaded={setChapterTitles}
             isChromeHidden={isChromeHidden}
@@ -727,6 +834,9 @@ export const ReaderScreen: React.FC = () => {
           />
         ) : (
           <ReaderViewport
+            ref={pdfViewportRef}
+            searchMatch={pdfMatch}
+            onInternalLink={(page) => jumpFromTools(page)}
             fileUrl={pdfUrl}
             bookId={book?.id || ''}
             currentPage={currentPage}
@@ -757,7 +867,7 @@ export const ReaderScreen: React.FC = () => {
         )}
 
         {/* One-time hint: shown once per browser, explains tap zones, then never again */}
-        {showTapHint && !loadingUrl && !fileError && (
+        {showTapHint && isChromeHidden && !loadingUrl && !fileError && (
           <div
             role="status"
             style={{
@@ -804,7 +914,7 @@ export const ReaderScreen: React.FC = () => {
           />
         )}
 
-        {isChromeVisible && (
+        {isChromeVisible && (!isEpub || !isMobile) && (
           <ReaderZoomStrip
             zoomScale={zoomScale}
             onZoomChange={(scale) => {
@@ -822,7 +932,7 @@ export const ReaderScreen: React.FC = () => {
 
         {/* Tools panel */}
         {toolsOpen && (
-          <ReaderToolsPanel
+          <ReaderToolsPanel key={toolEntry.seq} initialView={toolEntry.start}
             totalPages={totalPages}
             currentPage={currentPage}
             bookmarks={bookmarks}
@@ -832,7 +942,10 @@ export const ReaderScreen: React.FC = () => {
             maxEditablePage={editableLimit}
             chapterTitles={isEpub ? chapterTitles : undefined}
             bookFormat={book?.format}
-            onSearch={(query) => epubViewportRef.current?.search(query) ?? Promise.resolve([])}
+            onLoadPdfOutline={!isEpub ? (signal) => pdfViewportRef.current?.outline(signal) ?? Promise.resolve([]) : undefined}
+            onSearch={(query, signal) => isEpub
+              ? epubViewportRef.current?.search(query, signal) ?? Promise.resolve([])
+              : pdfViewportRef.current?.search(query, signal) ?? Promise.resolve([])}
             onSelectSearchResult={handleSearchResult}
             zoomScale={zoomScale}
             onZoomChange={(scale) => setZoomScale(scale)}
@@ -840,8 +953,16 @@ export const ReaderScreen: React.FC = () => {
             onFontFamilyChange={changeFontFamily}
             lineHeight={lineHeight}
             onLineHeightChange={changeLineHeight}
-            onSelectPage={(page) => handlePageChange(page, isEpub ? null : undefined)}
-            onSelectBookmark={(bm: Bookmark) => handlePageChange(bm.page_number, bm.epub_cfi ?? null)}
+            onSelectPage={(page) => jumpFromTools(page, isEpub ? null : undefined)}
+            onSelectBookmark={(bm: Bookmark) => {
+              let cfi = bm.epub_cfi ?? null;
+              if (cfi?.includes(',')) {
+                const point = new EpubCFI(cfi);
+                point.collapse(true);
+                cfi = point.toString();
+              }
+              jumpFromTools(bm.page_number, isEpub ? cfi : undefined);
+            }}
             onRemoveBookmark={(bmId) => removeBookmark(bmId)}
             onUpdateSessionBoundaries={async (sessId, sPage, ePage) => {
               const saved = await handleUpdateBoundaries(sessId, sPage, ePage);

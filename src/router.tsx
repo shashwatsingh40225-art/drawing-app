@@ -15,7 +15,6 @@ function LegacySketchbookEditRedirect() {
   return <Navigate to={`${target}${location.search}${location.hash}`} replace />;
 }
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HomeScreen } from './screens/HomeScreen';
 import { AboutScreen } from './screens/AboutScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { SignUpScreen } from './screens/SignUpScreen';
@@ -25,7 +24,8 @@ import { ArtworkEditScreen } from './screens/ArtworkEditScreen';
 import { UploadScreen } from './screens/UploadScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
 import { BookDetailScreen } from './screens/BookDetailScreen';
-import { ReaderScreen } from './screens/ReaderScreen';
+import { lazy, Suspense } from 'react';
+const ReaderScreen = lazy(() => import('./screens/ReaderScreen').then(m => ({ default: m.ReaderScreen })));
 import { ArchiveScreen } from './screens/ArchiveScreen';
 
 export const router = createBrowserRouter([
@@ -53,7 +53,7 @@ export const router = createBrowserRouter([
       </ErrorBoundary>
     ),
     children: [
-      { index: true, element: <HomeScreen /> },
+      { index: true, element: <LibraryScreen /> },
       { path: 'about', element: <AboutScreen /> },
       // My Art (renamed from /sketchbook)
       { path: 'my-art', element: <SketchbookScreen /> },
@@ -78,7 +78,7 @@ export const router = createBrowserRouter([
             showDetails
             secondaryAction={{ label: 'Back to Library', href: '/library' }}
           >
-            <ReaderScreen />
+            <Suspense fallback={<div role="status" className="kr-empty">Opening reader…</div>}><ReaderScreen /></Suspense>
           </ErrorBoundary>
         ),
       },

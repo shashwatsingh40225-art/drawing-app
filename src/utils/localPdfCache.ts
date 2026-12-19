@@ -23,18 +23,16 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 export async function savePDFToLocalCache(key: string, blob: Blob): Promise<void> {
+  const db = await openDB();
   try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const req = store.put(blob, key);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('Device storage is full or unavailable.'));
+      tx.objectStore(STORE_NAME).put(blob, key);
     });
-  } catch (err) {
-    console.warn('Failed to save PDF in local IndexedDB cache:', err);
-  }
+  } finally { db.close(); }
+
 }
 
 export async function getPDFFromLocalCache(key: string): Promise<Blob | null> {
@@ -42,6 +40,7 @@ export async function getPDFFromLocalCache(key: string): Promise<Blob | null> {
     const db = await openDB();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, 'readonly');
+      transaction.oncomplete = transaction.onabort = () => db.close();
       const store = transaction.objectStore(STORE_NAME);
       const req = store.get(key);
       req.onsuccess = () => resolve((req.result as Blob) || null);
