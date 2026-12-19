@@ -158,6 +158,12 @@ export async function detectBookFormat(file: File): Promise<BookFormat | null> {
   return null;
 }
 
+/** An opaque file path component; account access is enforced separately. */
+export function makeBookFileId(): string {
+  return globalThis.crypto?.randomUUID?.() ??
+    'book-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+}
+
 const FORMAT_CONTENT_TYPE: Record<BookFormat, string> = {
   pdf: 'application/pdf',
   epub: 'application/epub+zip',
@@ -179,7 +185,7 @@ export async function uploadBookFile(
 
   if (isDemo) {
     onProgress?.(20);
-    await savePDFToLocalCache(filePath, file);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
     onProgress?.(100);
     return { filePath };
   }
@@ -198,7 +204,7 @@ export async function uploadBookFile(
 
     if (error) {
       console.warn('Supabase storage upload failed, saving to local cache:', error.message);
-      await savePDFToLocalCache(filePath, file);
+      await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
       if (onProgress) onProgress(100);
       return { filePath };
     }
@@ -208,7 +214,7 @@ export async function uploadBookFile(
     // Also cache locally so the book stays readable offline even after a successful remote
     // upload — previously only the two failure branches cached locally, so a book uploaded
     // while online could never be opened offline.
-    await savePDFToLocalCache(filePath, file).catch(() => undefined);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]).catch(() => undefined);
     if (onProgress) onProgress(85);
 
     // Generate signed URL for immediate reading
@@ -224,7 +230,7 @@ export async function uploadBookFile(
     };
   } catch (err) {
     console.warn('Supabase upload exception, saving locally:', err);
-    await savePDFToLocalCache(filePath, file);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
     if (onProgress) onProgress(100);
     return { filePath };
   }

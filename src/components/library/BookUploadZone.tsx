@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, BookOpen, FilePlus2, X } from 'lucide-react';
-import { validatePDFFile, validateEpubFile, uploadBookFile, detectBookFormat } from '../../services/bookService';
+import { validatePDFFile, validateEpubFile, uploadBookFile, detectBookFormat, makeBookFileId } from '../../services/bookService';
 import { DEVICE_READER, isDeviceOwner } from '../../services/readingShelf';
 import { useBookStore } from '../../stores/bookStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -56,11 +56,13 @@ export function BookUploadZone({ onSuccess, onCancel }: BookUploadZoneProps) {
     if (!picked || !title.trim() || saving.current) return;
     saving.current = true; setBusy(true); setError('');
     let filePath = '';
+    let stage = 'file';
     const owner = user?.id ?? DEVICE_READER;
     try {
-      const id = crypto.randomUUID();
+      const id = makeBookFileId();
       ({ filePath } = await uploadBookFile(owner, id, picked.file, picked.format));
       if ((useAuthStore.getState().user?.id ?? DEVICE_READER) !== owner) throw new Error('Your shelf changed. Reopen the book on the intended shelf.');
+      stage = 'metadata';
       const book = await addBook({
         title: title.trim(), author: author.trim(), description: description.trim(),
         tags: tags.split(',').map(v => v.trim()).filter(Boolean), format: picked.format,
@@ -73,6 +75,8 @@ export function BookUploadZone({ onSuccess, onCancel }: BookUploadZoneProps) {
       onSuccess?.(book);
     } catch (reason) {
       if (local && filePath) await deletePDFFromLocalCache(filePath);
+      // Keep details useful for browser support without exposing names, file paths or content.
+      if (local) console.warn('[Kin] Local book import:', stage, reason instanceof Error ? reason.name : 'UnknownError');
       setError(reason instanceof Error && reason.message.startsWith('Your shelf changed') ? reason.message :
         local ? 'This browser could not keep the book. Check available device storage and try again.' : 'Could not add the book. Please try again.');
     } finally { saving.current = false; setBusy(false); }

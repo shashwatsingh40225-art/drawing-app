@@ -3,7 +3,7 @@
 npm ci && npm run build && npm run preview -- --port 4173
 python -m pip install playwright && python -m playwright install chromium
 python scripts/verify-reading-room.py
-Optional KIN_URL, KIN_ENGINE (chromium/webkit), KIN_CHROMIUM (executable), KIN_SCREENSHOTS (output directory).
+Optional KIN_URL, KIN_ENGINE (chromium/webkit), KIN_CHROMIUM/KIN_WEBKIT (optional executable), KIN_SCREENSHOTS (output directory).
 No real books, accounts or cloud services are needed.
 """
 import os
@@ -66,6 +66,8 @@ def study(browser, name, width, height):
     page.set_default_timeout(10000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    import_warnings = []
+    page.on("console", lambda msg: import_warnings.append(msg.text) if msg.text.startswith("[Kin] Local book import:") else None)
     try:
         shelf(page)
         expect(page.get_by_role("link", name="Open sample")).to_be_visible()
@@ -147,7 +149,7 @@ def study(browser, name, width, height):
         assert not cloud_attempts, f"Local reading attempted cloud access: {cloud_attempts}"
         print(f"PASS {name}: / → filter → EPUB → chapter → bookmark → resume; import → PDF → search → return → turn → reload → resume; local EPUB → reload.")
     except Exception:
-        print(f"FAIL {name} at {page.url}\n{page.locator('body').inner_text()[:1600]}\nErrors: {errors}\nCloud: {cloud_attempts}")
+        print(f"FAIL {name} at {page.url}\n{page.locator('body').inner_text()[:1600]}\nErrors: {errors}\nDevice imports: {import_warnings}\nCloud: {cloud_attempts}")
         screenshot(page, name+"-failure")
         raise
     finally:
@@ -159,7 +161,7 @@ if __name__ == "__main__":
         engine = os.getenv("KIN_ENGINE", "chromium")
         if engine not in ("chromium", "webkit"):
             raise ValueError("KIN_ENGINE must be chromium or webkit")
-        browser = getattr(driver, engine).launch(executable_path=os.getenv("KIN_CHROMIUM") if engine == "chromium" else None)
+        browser = getattr(driver, engine).launch(executable_path=os.getenv("KIN_" + engine.upper()))
         try:
             study(browser, "desktop", 1365, 900)
             study(browser, "phone", 390, 844)
