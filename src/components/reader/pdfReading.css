@@ -1,0 +1,8 @@
+.react-pdf__Page__textContent mark.kin-pdf-hit {
+  background: rgba(237, 167, 41, .48);
+  color: transparent;
+  border-radius: .13em;
+  box-shadow: 0 0 0 1px rgba(169, 96, 14, .48);
+}
+@media(max-width:540px){.kin-pdf-viewport{--kin-reader-top-space:64px;--kin-reader-bottom-space:62px}}
+@media(max-height:480px){.kin-pdf-viewport{--kin-reader-top-space:52px;--kin-reader-bottom-space:54px}}

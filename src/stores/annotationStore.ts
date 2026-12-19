@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { supabase, isSupabaseDemoMode } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
 import { PageAnnotation } from '../types/book';
 
 const LOCAL_STORAGE_KEY = 'kin_annotations_cache';
@@ -17,36 +17,25 @@ interface AnnotationState {
 }
 
 function loadLocalAnnotations(): PageAnnotation[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  return readShelfRows<PageAnnotation>(LOCAL_STORAGE_KEY);
 }
 
 function saveLocalAnnotations(items: PageAnnotation[]) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(shelfKey(LOCAL_STORAGE_KEY), JSON.stringify(items));
   } catch (err) {
     console.warn('Could not save annotations to localStorage:', err);
   }
 }
 
-import { useAuthStore } from './authStore';
-
-function isDemoArtist(): boolean {
-  if (isSupabaseDemoMode) return true;
-  const user = useAuthStore.getState().user;
-  if (!user || user.id.startsWith('demo-')) return true;
-  return false;
-}
+import { shelfKey, shelfOwner, onShelfChange, readShelfRows, usesLocalShelf as isDemoArtist } from '../services/readingShelf';
 
 export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   annotations: loadLocalAnnotations(),
   loading: false,
 
   fetchAnnotations: async (bookId: string) => {
+    const owner = shelfOwner();
     set({ loading: true });
 
     if (isDemoArtist()) {
@@ -61,6 +50,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
         .eq('book_id', bookId)
         .order('created_at', { ascending: true });
 
+      if (owner !== shelfOwner()) return;
       if (error) {
         console.warn('Fetch annotations error:', error.message);
         set({ loading: false });
@@ -84,6 +74,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   },
 
   addAnnotation: async (annotationData) => {
+    const owner = shelfOwner();
     const now = new Date().toISOString();
     const newId =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -94,7 +85,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       const newAnn: PageAnnotation = {
         ...annotationData,
         id: newId,
-        user_id: useAuthStore.getState().user?.id || 'demo-artist-01',
+        user_id: owner,
         created_at: now,
         updated_at: now,
       };
@@ -106,11 +97,12 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      if (shelfOwner() !== owner || (user && user.id !== owner)) return null;
       if (!user) {
         const newAnn: PageAnnotation = {
           ...annotationData,
           id: newId,
-          user_id: 'demo-artist-01',
+          user_id: owner,
           created_at: now,
           updated_at: now,
         };
@@ -128,6 +120,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
         })
         .select()
         .single();
+      if (shelfOwner() !== owner) return null;
 
       if (error) {
         console.warn('Insert annotation error, saving locally:', error.message);
@@ -149,11 +142,12 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       saveLocalAnnotations(all);
       return data;
     } catch (err) {
+      if (shelfOwner() !== owner) return null;
       console.warn('Add annotation error, saving locally:', err);
       const newAnn: PageAnnotation = {
         ...annotationData,
         id: newId,
-        user_id: 'demo-artist-01',
+        user_id: owner,
         created_at: now,
         updated_at: now,
       };
@@ -198,3 +192,5 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     }
   },
 }));
+
+onShelfChange(() => useAnnotationStore.setState({ annotations: loadLocalAnnotations(), loading: false }));

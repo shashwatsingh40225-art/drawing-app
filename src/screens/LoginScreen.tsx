@@ -12,7 +12,7 @@ export const LoginScreen: React.FC = () => {
   const { signIn, loading, error, clearError } = useAuthStore();
   const navigate = useNavigate();
   const location = useLocation();
-  const returnUrl = (location.state as { from?: string } | null)?.from || '/my-art';
+  const returnUrl = (location.state as { from?: string } | null)?.from || '/library';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,6 +35,7 @@ export const LoginScreen: React.FC = () => {
   };
 
   const handleDemoLogin = async () => {
+    if (returnUrl === '/' || returnUrl.startsWith('/library') || returnUrl.startsWith('/reader')) { navigate('/library', { replace: true }); return; }
     clearError();
     setValidationError(null);
     const res = await signIn('artist@kin-studio.local', 'demo123456');
@@ -72,7 +73,7 @@ export const LoginScreen: React.FC = () => {
             letterSpacing: '-0.02em',
           }}
         >
-          Kin
+          Kin Reader
         </h1>
       </div>
 
@@ -99,9 +100,10 @@ export const LoginScreen: React.FC = () => {
             marginBottom: '20px',
           }}
         >
-          Welcome Back
+          Open your account library
         </h2>
 
+        <p style={{ marginBottom: 18, fontSize: 14 }}>Your account library is separate from books saved on this device.</p>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           <div>
             <label
@@ -121,7 +123,7 @@ export const LoginScreen: React.FC = () => {
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="artist@studio.com"
+              placeholder="you@example.com"
               style={{
                 width: '100%',
                 padding: '10px 14px',
@@ -203,7 +205,7 @@ export const LoginScreen: React.FC = () => {
               gap: '8px',
             }}
           >
-            <span>{loading ? 'Entering Studio...' : 'Log In'}</span>
+            <span>{loading ? 'Signing in…' : 'Log In'}</span>
             <ArrowRight size={16} />
           </button>
         </form>
@@ -230,11 +232,11 @@ export const LoginScreen: React.FC = () => {
             }}
           >
             <Sparkles size={14} />
-            <span>Explore Demo Studio (Instant Access)</span>
+            <span>{returnUrl === '/' || returnUrl.startsWith('/library') || returnUrl.startsWith('/reader') ? 'Read on this device instead' : 'Explore demo studio'}</span>
           </button>
           {isSupabaseDemoMode && (
             <p style={{ margin: '8px 0 0 0', fontSize: '0.75rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
-              Connected to local demo studio storage
+              Device books stay in this browser.
             </p>
           )}
         </div>

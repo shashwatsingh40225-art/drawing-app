@@ -1,3 +1,4 @@
+import { shelfKey, shelfOwner } from '../services/readingShelf';
 import { useCallback, useEffect, useRef } from 'react';
 import {
   SessionDraft,
@@ -42,7 +43,7 @@ export function newSessionId(): string {
 
 function readCheckpoint(): TrackerState | null {
   try {
-    const raw = localStorage.getItem(CHECKPOINT_KEY);
+    const raw = localStorage.getItem(shelfKey(CHECKPOINT_KEY));
     const parsed = raw ? JSON.parse(raw) : null;
     return isTrackerState(parsed) ? parsed : null;
   } catch {
@@ -52,7 +53,7 @@ function readCheckpoint(): TrackerState | null {
 
 function writeCheckpoint(state: TrackerState): void {
   try {
-    localStorage.setItem(CHECKPOINT_KEY, JSON.stringify(state));
+    localStorage.setItem(shelfKey(CHECKPOINT_KEY), JSON.stringify(state));
   } catch {
     // Storage full or unavailable: tracking continues in memory.
   }
@@ -60,7 +61,7 @@ function writeCheckpoint(state: TrackerState): void {
 
 function clearCheckpoint(): void {
   try {
-    localStorage.removeItem(CHECKPOINT_KEY);
+    localStorage.removeItem(shelfKey(CHECKPOINT_KEY));
   } catch {
     // ignore
   }
@@ -76,6 +77,7 @@ const isVisible = () => typeof document === 'undefined' || document.visibilitySt
  * an unfinished session is either resumed (short gap, same book) or closed and recorded.
  */
 export function useReadingSessionTracker({ bookId, currentPage, enabled, getFrontier, onSessionClosed, onHidden }: Options) {
+  const ownerRef = useRef(shelfOwner());
   const stateRef = useRef<TrackerState | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
   const lastCheckpointRef = useRef(0);
@@ -87,11 +89,15 @@ export function useReadingSessionTracker({ bookId, currentPage, enabled, getFron
   useEffect(() => {
     if (!enabled || !bookId) return;
 
+    const owner = shelfOwner();
+    ownerRef.current = owner;
     const finish = (state: TrackerState, reason: SessionCloseReason) => {
+      if (shelfOwner() !== owner) return;
       const draft = closeTracker(state, callbacksRef.current.getFrontier(state.bookId, state.readEnd, state.epubEndCfi));
       if (draft) callbacksRef.current.onSessionClosed(draft, reason);
     };
     const checkpoint = (state: TrackerState, now: number) => {
+      if (shelfOwner() !== owner) return;
       writeCheckpoint(state);
       lastCheckpointRef.current = now;
     };
@@ -195,13 +201,13 @@ export function useReadingSessionTracker({ bookId, currentPage, enabled, getFron
       if (s) {
         finish(tick(s, Date.now(), isVisible()), 'exit');
       }
-      clearCheckpoint();
+      if (shelfOwner() === owner) clearCheckpoint();
     };
   }, [bookId, enabled]);
 
   useEffect(() => {
     const s = stateRef.current;
-    if (!s || s.currentPage === currentPage) return;
+    if (shelfOwner() !== ownerRef.current || !s || s.currentPage === currentPage) return;
     const now = Date.now();
     const moved = changePage(tick(s, now, isVisible()), currentPage, now, newSessionId);
     if (moved.closed) {
@@ -215,7 +221,7 @@ export function useReadingSessionTracker({ bookId, currentPage, enabled, getFron
 
   const onEpubLocation = useCallback((section: number, startCfi: string, endCfi: string) => {
     const state = stateRef.current;
-    if (!state) return;
+    if (shelfOwner() !== ownerRef.current || !state) return;
     const now = Date.now();
     let next = state;
     if (section !== state.currentPage) {

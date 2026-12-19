@@ -2,6 +2,8 @@ import { supabase, isSupabaseDemoMode } from '../lib/supabase';
 import { savePDFToLocalCache, getPDFUrlFromLocalCache, deletePDFFromLocalCache } from '../utils/localPdfCache';
 import { BookFormat } from '../types/book';
 
+import { isDeviceOwner, DEVICE_READER } from './readingShelf';
+
 const BUCKET_NAME = 'user-books';
 export const MAX_PDF_SIZE_BYTES = 25 * 1024 * 1024; // 25MB
 export const MAX_EPUB_SIZE_BYTES = 25 * 1024 * 1024; // 25MB
@@ -156,6 +158,12 @@ export async function detectBookFormat(file: File): Promise<BookFormat | null> {
   return null;
 }
 
+/** An opaque file path component; account access is enforced separately. */
+export function makeBookFileId(): string {
+  return globalThis.crypto?.randomUUID?.() ??
+    'book-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+}
+
 const FORMAT_CONTENT_TYPE: Record<BookFormat, string> = {
   pdf: 'application/pdf',
   epub: 'application/epub+zip',
@@ -173,18 +181,12 @@ export async function uploadBookFile(
   onProgress?: (percent: number) => void
 ): Promise<{ filePath: string; signedUrl?: string }> {
   const filePath = `${userId}/${bookId}/original.${format}`;
-  const isDemo = isSupabaseDemoMode || userId.startsWith('demo-');
+  const isDemo = isSupabaseDemoMode || isDeviceOwner(userId);
 
   if (isDemo) {
-    if (onProgress) {
-      onProgress(30);
-      await new Promise((r) => setTimeout(r, 100));
-      onProgress(70);
-      await new Promise((r) => setTimeout(r, 100));
-      onProgress(100);
-    }
-    // Save to browser's native IndexedDB so it persists across reloads
-    await savePDFToLocalCache(filePath, file);
+    onProgress?.(20);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
+    onProgress?.(100);
     return { filePath };
   }
 
@@ -202,7 +204,7 @@ export async function uploadBookFile(
 
     if (error) {
       console.warn('Supabase storage upload failed, saving to local cache:', error.message);
-      await savePDFToLocalCache(filePath, file);
+      await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
       if (onProgress) onProgress(100);
       return { filePath };
     }
@@ -212,7 +214,7 @@ export async function uploadBookFile(
     // Also cache locally so the book stays readable offline even after a successful remote
     // upload — previously only the two failure branches cached locally, so a book uploaded
     // while online could never be opened offline.
-    await savePDFToLocalCache(filePath, file);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]).catch(() => undefined);
     if (onProgress) onProgress(85);
 
     // Generate signed URL for immediate reading
@@ -228,7 +230,7 @@ export async function uploadBookFile(
     };
   } catch (err) {
     console.warn('Supabase upload exception, saving locally:', err);
-    await savePDFToLocalCache(filePath, file);
+    await savePDFToLocalCache(filePath, file, FORMAT_CONTENT_TYPE[format]);
     if (onProgress) onProgress(100);
     return { filePath };
   }
@@ -254,7 +256,7 @@ export async function getBookSignedUrl(filePath: string): Promise<string | null>
     return localUrl;
   }
 
-  if (isSupabaseDemoMode || filePath.startsWith('demo-')) {
+  if (isSupabaseDemoMode || filePath.startsWith('demo-') || filePath.startsWith(DEVICE_READER + '/')) {
     return null;
   }
 
@@ -280,7 +282,7 @@ export async function getBookSignedUrl(filePath: string): Promise<string | null>
 export async function deleteBookFile(filePath: string): Promise<void> {
   await deletePDFFromLocalCache(filePath);
 
-  if (isSupabaseDemoMode || filePath.startsWith('demo-')) return;
+  if (isSupabaseDemoMode || filePath.startsWith('demo-') || filePath.startsWith(DEVICE_READER + '/')) return;
 
   try {
     await supabase.storage.from(BUCKET_NAME).remove([filePath]);

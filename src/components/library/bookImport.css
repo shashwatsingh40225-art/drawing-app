@@ -1,0 +1,23 @@
+.kin-book-import{background:var(--color-surface,#fcf8f2);color:var(--color-text-primary,#332a28);padding:clamp(18px,4vw,32px);border:1px solid var(--color-border,#d7ccbf);border-radius:16px;max-width:40rem;margin-inline:auto;text-align:left}
+.kin-book-import header,.kin-picked-file{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.kin-book-import h2{font:normal 2rem/1.1 var(--font-display,Georgia,serif);margin:4px 0}
+.kin-book-import small{font:600 .66rem/1.5 var(--font-body,sans-serif);letter-spacing:.16em;color:var(--color-text-secondary)}
+.kin-book-import button,.kin-book-import summary{cursor:pointer}
+.kin-book-import button:disabled{cursor:default;opacity:.6}
+.kin-book-import button,.kin-file-picker{touch-action:manipulation}
+.kin-import-close{width:44px;height:44px;background:transparent;border:0;border-radius:50%;display:grid;place-items:center;color:inherit}
+.kin-import-help,.kin-file-picker span{font-size:.85rem;color:var(--color-text-secondary);line-height:1.5}
+.kin-file-picker{display:grid;place-items:center;align-content:center;gap:.45rem;min-height:138px;padding:20px;text-align:center;position:relative;border:1px dashed var(--color-secondary,#995d3d);border-radius:12px;background:var(--color-surface-elevated,#fffaf3);color:var(--color-primary)}
+.kin-file-picker.is-over,.kin-file-picker:hover{background:#f3eadd}
+.kin-file-picker input{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;opacity:0}
+.kin-file-picker:focus-within,.kin-book-import :focus-visible{outline:2px solid var(--color-secondary);outline-offset:3px}
+.kin-book-import form,.kin-book-import form label{display:grid;gap:.45rem}
+.kin-book-import form{gap:1rem}
+.kin-book-import form label{font-weight:600;font-size:.82rem}
+.kin-book-import form input,.kin-book-import textarea{font:inherit;font-size:1rem;font-weight:400;max-width:100%;min-width:0;padding:10px 12px;border:1px solid var(--color-border);border-radius:8px;background:var(--color-surface-elevated);color:inherit}
+.kin-picked-file{padding:10px 12px;border-radius:8px;background:var(--color-surface-elevated);font-size:.84rem}
+.kin-picked-file svg{flex:none}.kin-picked-file span{overflow-wrap:anywhere;flex:1}.kin-picked-file button{min-height:44px;border:0;background:none;text-decoration:underline;color:inherit}
+.kin-book-import summary{min-height:44px;padding-block:12px;font-size:.85rem;color:var(--color-text-secondary)}
+.kin-book-import details label{margin-block:.5rem}
+.kin-import-submit{justify-self:start;display:flex;min-height:44px;align-items:center;gap:.7rem;padding:10px 18px;border:0;border-radius:24px;background:var(--color-primary,#392c32);color:#fff;font-weight:600}
+.kin-import-error{color:var(--color-error,#a13731);font-size:.86rem}

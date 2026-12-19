@@ -22,12 +22,15 @@ import {
   Type,
 } from 'lucide-react';
 import { Bookmark, ReadingSession } from '../../types/book';
-import { EpubSearchResult } from './EpubViewport';
+import { BookSearchError, SEARCH_LIMIT, type BookSearchResult, type PdfOutlineItem } from '../../services/bookSearch';
+import { PageNavigator } from './PageNavigator';
+import './readerTools.css';
 import { KIN_ARCHIVE_ASSETS } from '../../data/kinArchive';
 
 type ToolsView = 'menu' | 'search' | 'appearance' | 'thumbnails' | 'bookmarks' | 'archive' | 'recap';
 
 interface ReaderToolsPanelProps {
+  initialView?: 'menu' | 'search';
   totalPages: number;
   currentPage: number;
   bookmarks: Bookmark[];
@@ -40,8 +43,9 @@ interface ReaderToolsPanelProps {
    *  swaps the "Thumbnails" number grid for a "Chapters" list of real chapter names. */
   chapterTitles?: string[];
   bookFormat?: 'pdf' | 'epub';
-  onSearch?: (query: string) => Promise<EpubSearchResult[]>;
-  onSelectSearchResult?: (result: EpubSearchResult) => void;
+  onLoadPdfOutline?: (signal?: AbortSignal) => Promise<PdfOutlineItem[]>;
+  onSearch?: (query: string, signal?: AbortSignal) => Promise<BookSearchResult[]>;
+  onSelectSearchResult?: (result: BookSearchResult) => void;
   zoomScale?: number;
   onZoomChange?: (scale: number) => void;
   fontFamily?: 'publisher' | 'serif' | 'sans';
@@ -65,7 +69,7 @@ interface ReaderToolsPanelProps {
 
 const MENU_ITEMS: { view: Exclude<ToolsView, 'menu'>; label: string; icon: React.ReactNode; color: string }[] = [
   { view: 'search', label: 'Search book', icon: <Search size={17} />, color: 'var(--color-secondary)' },
-  { view: 'thumbnails', label: 'Thumbnails', icon: <LayoutGrid size={17} />, color: 'var(--color-secondary)' },
+  { view: 'thumbnails', label: 'Contents & pages', icon: <LayoutGrid size={17} />, color: 'var(--color-secondary)' },
   { view: 'bookmarks', label: 'Bookmarks', icon: <BookmarkCheck size={17} />, color: 'var(--color-accent)' },
   { view: 'appearance', label: 'Reading appearance', icon: <Type size={17} />, color: 'var(--color-secondary)' },
   { view: 'archive', label: 'Kin Archive', icon: <Archive size={17} />, color: 'var(--color-secondary)' },
@@ -76,7 +80,7 @@ const VIEW_TITLES: Record<ToolsView, string> = {
   menu: 'Tools',
   search: 'Search book',
   appearance: 'Reading appearance',
-  thumbnails: 'Thumbnails',
+  thumbnails: 'Contents & pages',
   bookmarks: 'Bookmarks',
   archive: 'Kin Archive',
   recap: 'Recaps',
@@ -88,6 +92,7 @@ const VIEW_TITLES: Record<ToolsView, string> = {
  * Add Pin is an action row, not a browsable view — it hands off to the chooser immediately.
  */
 export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
+  initialView = 'menu',
   totalPages,
   currentPage,
   bookmarks,
@@ -98,6 +103,7 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
   chapterTitles,
   bookFormat = 'pdf',
   onSearch,
+  onLoadPdfOutline,
   onSelectSearchResult,
   zoomScale = 1,
   onZoomChange,
@@ -117,7 +123,8 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
   onToggleNightMode,
   onClose,
 }) => {
-  const [view, setView] = useState<ToolsView>('menu');
+  const [view, setView] = useState<ToolsView>(initialView);
+  useEffect(() => { setView(initialView); }, [initialView]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editStart, setEditStart] = useState<string>('1');
   const [editEnd, setEditEnd] = useState<string>('1');
@@ -125,10 +132,24 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
   const [editError, setEditError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchedTerm, setSearchedTerm] = useState('');
-  const [searchResults, setSearchResults] = useState<EpubSearchResult[]>([]);
+  const [searchResults, setSearchResults] = useState<BookSearchResult[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchRunRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => { if (trigger?.isConnected) trigger.focus({preventScroll: true}); };
+  }, []);
+  useEffect(() => {
+    if (view === 'search') inputRef.current?.focus({preventScroll:true});
+    else titleRef.current?.focus({preventScroll:true});
+    setSearchBusy(false);
+    return () => { abortRef.current?.abort(); ++searchRunRef.current; };
+  }, [view]);
 
   const checkIsMobile = () =>
     typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
@@ -152,23 +173,28 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
     (window.matchMedia?.('(display-mode: standalone)').matches || (window.navigator as { standalone?: boolean }).standalone === true);
   const showInstallTip = isMobile && !isStandalone;
   const hasChapters = Boolean(chapterTitles?.length);
-  const headerTitle = view === 'thumbnails' && hasChapters ? 'Chapters' : VIEW_TITLES[view];
+  const headerTitle = view === 'bookmarks' && bookFormat === 'epub' ? 'Bookmarks & passages' : view === 'thumbnails' && hasChapters ? 'Chapters' : VIEW_TITLES[view];
   const runSearch = async () => {
     const term = searchQuery.trim();
     if (!onSearch || term.length < 2) {
+      setSearchResults([]);
+      setSearchedTerm('');
       setSearchError('Enter at least two characters.');
       return;
     }
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     const run = ++searchRunRef.current;
     setSearchBusy(true);
     setSearchError(null);
     setSearchResults([]);
     setSearchedTerm(term);
     try {
-      const results = await onSearch(term);
+      const results = await onSearch(term, ac.signal);
       if (run === searchRunRef.current) setSearchResults(results);
-    } catch {
-      if (run === searchRunRef.current) setSearchError('Search could not finish. Try again.');
+    } catch (error) {
+      if (run === searchRunRef.current) setSearchError(error instanceof BookSearchError ? error.message : 'Search could not finish. Try again.');
     } finally {
       if (run === searchRunRef.current) setSearchBusy(false);
     }
@@ -206,57 +232,37 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
         }}
         aria-hidden="true"
       />
-      <div
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
-        style={{
-          width: isMobile ? 'min(320px, 85vw)' : '320px',
-          backgroundColor: 'var(--color-surface)',
-          borderLeft: '1px solid var(--color-border)',
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          boxShadow: isMobile ? 'var(--shadow-modal)' : 'var(--shadow-subtle)',
-          zIndex: 1000,
-          position: 'fixed',
-          top: 0,
-          right: 0,
-          bottom: 0,
-          userSelect: 'none',
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="kin-tools-heading"
+        className="kin-tools-sheet"
+        onKeyDown={e => {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+            e.preventDefault(); e.stopPropagation(); onClose(); return;
+          }
+          if (e.key !== 'Tab') return;
+          const controls = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),a[href],select,textarea') || []);
+          if (!controls.length) return;
+          const first = controls[0], last = controls[controls.length-1];
+          if (e.shiftKey && (document.activeElement === first || document.activeElement === titleRef.current)) {
+            e.preventDefault(); last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
         }}
-      >
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--color-border)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem', fontWeight: 700, color: 'var(--color-primary)', minWidth: 0 }}>
-            {view !== 'menu' && (
-              <button
-                type="button"
-                onClick={() => setView('menu')}
-                aria-label="Back to Tools menu"
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '4px', display: 'flex' }}
-              >
-                <ChevronLeft size={16} />
-              </button>
-            )}
-            <span>{headerTitle}</span>
+        onTouchStart={e=>e.stopPropagation()} onTouchMove={e=>e.stopPropagation()} onTouchEnd={e=>e.stopPropagation()}>
+        <header className="kin-tools-head">
+          {view !== 'menu' && <button type="button" onClick={()=>setView('menu')} aria-label="Back to Tools menu"><ChevronLeft size={19}/></button>}
+          <div className="kin-tools-title">
+            <span>Kin / Reading room</span>
+            <h2 id="kin-tools-heading" ref={titleRef} tabIndex={-1}>{headerTitle}</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '4px', display: 'flex', alignItems: 'center' }}
-            aria-label="Close Tools"
-          >
-            <X size={16} />
-          </button>
-        </div>
+          <button type="button" onClick={onClose} aria-label="Close Tools"><X size={18}/></button>
+        </header>
 
         {/* Content */}
-        <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
+        <div className="kin-tools-body">
           {view === 'menu' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div className="kin-tools-menu">
               {MENU_ITEMS.filter((item) => {
-                if (bookFormat !== 'epub' && (item.view === 'search' || item.view === 'appearance')) return false;
+                if (item.view === 'search' && !onSearch) return false;
+                if (bookFormat !== 'epub' && item.view === 'appearance') return false;
                 return showAddPin || item.view !== 'archive';
               }).map((item) => {
                 const isChaptersItem = item.view === 'thumbnails' && hasChapters;
@@ -285,7 +291,7 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
                     <span style={{ color: item.color, display: 'flex' }}>
                       {isChaptersItem ? <List size={17} /> : item.icon}
                     </span>
-                    <span style={{ flex: 1 }}>{isChaptersItem ? 'Chapters' : item.label}</span>
+                    <span style={{ flex: 1 }}>{isChaptersItem ? 'Chapters' : item.view === 'bookmarks' && bookFormat === 'epub' ? 'Bookmarks & passages' : item.label}</span>
                     {item.view === 'recap' && hasUnreadRecap && (
                       <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: 'var(--color-secondary)' }} />
                     )}
@@ -372,7 +378,10 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <form onSubmit={(event) => { event.preventDefault(); void runSearch(); }} style={{ display: 'flex', gap: '8px' }}>
                 <input
+                  ref={inputRef}
                   type="search"
+                  maxLength={160}
+                  enterKeyHint="search"
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.target.value)}
                   placeholder="Word or phrase"
@@ -386,17 +395,17 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
               {searchError && <p role="alert" style={{ margin: 0, color: 'var(--color-error)', fontSize: '0.82rem' }}>{searchError}</p>}
               {searchedTerm && !searchBusy && !searchError && (
                 <p role="status" style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '0.78rem' }}>
-                  {searchResults.length === 0 ? 'No matches in this book.' : `${searchResults.length}${searchResults.length === 80 ? '+' : ''} matches for “${searchedTerm}”`}
+                  {searchResults.length === 0 ? (bookFormat === 'epub' ? 'No matches in this book.' : 'No matches in the selectable text. Image-only pages are not searchable.') : `${searchResults.length === SEARCH_LIMIT ? 'Showing the first ' : ''}${searchResults.length} ${searchResults.length === 1 ? 'match' : 'matches'} for “${searchedTerm}”`}
                 </p>
               )}
               {searchResults.map((result, index) => (
                 <button
-                  key={`${result.cfi}-${index}`}
+                  key={index}
                   type="button"
                   onClick={() => { onSelectSearchResult?.(result); onClose(); }}
                   style={{ textAlign: 'left', minHeight: '44px', padding: '10px 12px', background: 'var(--color-surface-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', cursor: 'pointer' }}
                 >
-                  <span style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-secondary)', marginBottom: '4px' }}>Section {result.section}</span>
+                  <span style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-secondary)', marginBottom: '4px' }}>{'page' in result ? 'Page ' + result.page : 'Section ' + result.section}</span>
                   <span style={{ fontSize: '0.82rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{result.excerpt}</span>
                 </button>
               ))}
@@ -440,7 +449,7 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
                     type="button"
                     onClick={() => {
                       onSelectPage(pageNum);
-                      if (isMobile) onClose();
+                      onClose();
                     }}
                     style={{
                       display: 'flex',
@@ -483,65 +492,21 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
               })}
             </div>
           ) : view === 'thumbnails' ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
-              {Array.from({ length: totalPages || 1 }, (_, i) => i + 1).map((pageNum) => {
-                const isCurrent = pageNum === currentPage;
-                const hasBookmark = bookmarks.some((b) => b.page_number === pageNum);
-
-                return (
-                  <button
-                    key={pageNum}
-                    type="button"
-                    onClick={() => {
-                      onSelectPage(pageNum);
-                      if (isMobile) onClose();
-                    }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      aspectRatio: '3 / 4',
-                      borderRadius: 'var(--radius-md)',
-                      border: `2px solid ${isCurrent ? 'var(--color-secondary)' : 'var(--color-border)'}`,
-                      backgroundColor: isCurrent ? 'rgba(180, 83, 31, 0.08)' : 'var(--color-surface-elevated)',
-                      cursor: 'pointer',
-                      position: 'relative',
-                      transition: 'all 150ms ease',
-                      padding: '8px',
-                    }}
-                  >
-                    {hasBookmark && (
-                      <div
-                        style={{ position: 'absolute', top: '6px', right: '6px', width: '8px', height: '8px', borderRadius: 'var(--radius-full)', backgroundColor: 'var(--color-accent)' }}
-                        title="Bookmarked"
-                      />
-                    )}
-                    <span style={{ fontFamily: 'var(--font-display)', fontSize: '1.1rem', fontWeight: 700, color: isCurrent ? 'var(--color-secondary)' : 'var(--color-text-primary)' }}>
-                      {pageNum}
-                    </span>
-                    <span style={{ fontSize: '0.68rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>Page</span>
-                  </button>
-                );
-              })}
-            </div>
+            <PageNavigator current={currentPage} total={totalPages}
+              bookmarks={new Set(bookmarks.map(b=>b.page_number))} loadOutline={onLoadPdfOutline}
+              onSelect={page=>{onSelectPage(page);onClose();}} />
           ) : view === 'bookmarks' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {bookmarks.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '32px 12px', color: 'var(--color-text-muted)' }}>
                   <BookmarkCheck size={28} style={{ opacity: 0.4, marginBottom: '8px' }} />
                   <div style={{ fontSize: '0.86rem', fontWeight: 600 }}>No bookmarks saved</div>
-                  <div style={{ fontSize: '0.78rem', marginTop: '4px' }}>Bookmark any page from the top bar to save references here.</div>
+                  <div style={{ fontSize: '0.78rem', marginTop: '4px' }}>{bookFormat === 'epub' ? 'Bookmark a page from the reading bar, or select a passage to save its words.' : 'Bookmark a page from the reading bar to find it here.'}</div>
                 </div>
               ) : (
                 bookmarks.map((bm) => (
                   <div
                     key={bm.id}
-                    onClick={() => {
-                      if (onSelectBookmark) onSelectBookmark(bm);
-                      else onSelectPage(bm.page_number);
-                      if (isMobile) onClose();
-                    }}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -553,12 +518,15 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
                       cursor: 'pointer',
                     }}
                   >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--color-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <button className="kin-bookmark-jump" type="button" onClick={() => {
+                      if (onSelectBookmark) onSelectBookmark(bm); else onSelectPage(bm.page_number);
+                      onClose();
+                    }}>
+                      <span style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, color: 'var(--color-text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {bm.label}
-                      </div>
-                      <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>Page {bm.page_number}</div>
-                    </div>
+                      </span>
+                      <span style={{display: 'block', fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>{bookFormat === 'epub' ? 'Section' : 'Page'} {bm.page_number}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -566,9 +534,10 @@ export const ReaderToolsPanel: React.FC<ReaderToolsPanelProps> = ({
                         onRemoveBookmark(bm.id);
                       }}
                       style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', padding: '4px', borderRadius: 'var(--radius-sm)' }}
+                      aria-label={`Remove bookmark: ${bm.label}`}
                       title="Remove bookmark"
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={15} />
                     </button>
                   </div>
                 ))

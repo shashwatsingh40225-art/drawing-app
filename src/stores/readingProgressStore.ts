@@ -1,6 +1,8 @@
 import { create } from 'zustand';
-import { supabase, isSupabaseDemoMode } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
 import { ReadingProgress } from '../types/book';
+
+import { shelfKey, shelfOwner, onShelfChange, readShelfMap, usesLocalShelf } from '../services/readingShelf';
 
 const LOCAL_STORAGE_KEY = 'kin_reading_progress_cache';
 /** Page turns are saved locally at once; the server write waits for the reader to settle. */
@@ -25,17 +27,12 @@ interface ReadingProgressState {
 }
 
 function loadLocalProgress(): Record<string, ReadingProgress> {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+  return readShelfMap<ReadingProgress>(LOCAL_STORAGE_KEY);
 }
 
 function saveLocalProgress(map: Record<string, ReadingProgress>) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(shelfKey(LOCAL_STORAGE_KEY), JSON.stringify(map));
   } catch (err) {
     console.warn('Could not save reading progress to localStorage:', err);
   }
@@ -47,7 +44,7 @@ async function upsertRemoteProgress(record: ReadingProgress) {
   try {
     const { data } = await supabase.auth.getSession();
     const user = data.session?.user;
-    if (!user) return;
+    if (!user || record.user_id !== user.id || user.id !== shelfOwner()) return;
 
     const { error } = await supabase.from('reading_progress').upsert(
       {
@@ -78,8 +75,9 @@ export const useReadingProgressStore = create<ReadingProgressState>((set, get) =
   },
 
   fetchProgress: async (bookId: string) => {
+    const owner = shelfOwner();
     const local = get().progressByBookId[bookId] ?? null;
-    if (isSupabaseDemoMode) {
+    if (usesLocalShelf()) {
       return local;
     }
 
@@ -89,6 +87,7 @@ export const useReadingProgressStore = create<ReadingProgressState>((set, get) =
         .select('*')
         .eq('book_id', bookId)
         .maybeSingle();
+      if (shelfOwner() !== owner) return null;
 
       if (error) {
         console.warn('Failed to fetch reading progress from Supabase:', error.message);
@@ -122,7 +121,7 @@ export const useReadingProgressStore = create<ReadingProgressState>((set, get) =
     const existing = get().progressByBookId[bookId];
     const progressRecord: ReadingProgress = {
       id: existing?.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'prog-' + Date.now()),
-      user_id: existing?.user_id || 'demo-artist-01',
+      user_id: shelfOwner(),
       book_id: bookId,
       current_page: currentPage,
       total_pages: totalPages ?? existing?.total_pages ?? null,
@@ -141,7 +140,7 @@ export const useReadingProgressStore = create<ReadingProgressState>((set, get) =
     set({ progressByBookId: nextMap });
     saveLocalProgress(nextMap);
 
-    if (isSupabaseDemoMode) return;
+    if (usesLocalShelf()) return;
 
     const pending = pendingRemoteWrites.get(bookId);
     if (pending) clearTimeout(pending.timer);
@@ -160,3 +159,9 @@ export const useReadingProgressStore = create<ReadingProgressState>((set, get) =
     }
   },
 }));
+
+onShelfChange(() => {
+  for (const { timer } of pendingRemoteWrites.values()) clearTimeout(timer);
+  pendingRemoteWrites.clear();
+  useReadingProgressStore.setState({ progressByBookId: loadLocalProgress(), loading: false });
+});

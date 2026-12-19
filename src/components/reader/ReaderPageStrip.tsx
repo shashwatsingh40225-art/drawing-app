@@ -1,30 +1,26 @@
-import React from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface ReaderPageStripProps {
   currentPage: number;
   totalPages: number;
-  /** Overrides the "Page X of Y" label outright — EPUB passes its live on-screen page within the
-   *  current chapter, since `currentPage`/`totalPages` alone (spine sections) don't move on every
-   *  page turn. */
   labelOverride?: string;
+  chapter?: string;
+  atStart: boolean;
+  atEnd: boolean;
+  onPrevious: () => void;
+  onNext: () => void;
 }
 
-/** The page-position strip — a lightweight, text-only chrome element, distinct from the primary bar. */
-export const ReaderPageStrip: React.FC<ReaderPageStripProps> = ({ currentPage, totalPages, labelOverride }) => (
-  <div
-    style={{
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: '5px 12px',
-      backgroundColor: 'var(--color-surface)',
-      borderBottom: '1px solid var(--color-border-subtle)',
-      fontSize: '0.78rem',
-      fontWeight: 600,
-      color: 'var(--color-text-muted)',
-      userSelect: 'none',
-    }}
-  >
-    {labelOverride ?? `Page ${currentPage} of ${totalPages || 1}`}
-  </div>
-);
+/** Keep position legible and give readers a real alternative to invisible tap zones. */
+export function ReaderPageStrip({ currentPage, totalPages, labelOverride, chapter, atStart, atEnd, onPrevious, onNext }: ReaderPageStripProps) {
+  return (
+    <nav className="rr-pagebar" aria-label="Page navigation">
+      <button className="rr-control" type="button" disabled={atStart} onClick={onPrevious} aria-label="Previous page"><ChevronLeft size={18} /></button>
+      <div className="rr-position">
+        {chapter && <strong title={chapter}>{chapter}</strong>}
+        <span>{labelOverride ?? `Page ${currentPage} of ${totalPages || 1}`}</span>
+      </div>
+      <button className="rr-control" type="button" disabled={atEnd} onClick={onNext} aria-label="Next page"><ChevronRight size={18} /></button>
+    </nav>
+  );
+}

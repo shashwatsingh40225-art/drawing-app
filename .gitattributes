@@ -1,0 +1,5 @@
+# PDF cross-reference records use byte offsets. Never normalize their line endings.
+*.pdf binary
+*.epub binary
+*.woff2 binary
+*.webp binary

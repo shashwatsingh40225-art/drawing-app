@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { supabase, isSupabaseDemoMode } from '../lib/supabase';
-import { useAuthStore } from './authStore';
+import { supabase } from '../lib/supabase';
+import { shelfKey, shelfOwner, onShelfChange, usesLocalShelf, DEVICE_READER } from '../services/readingShelf';
 import { ReadingSession } from '../types/book';
 import { SessionDraft, computeFrontier, recapRangeFor } from '../services/readingSessionLogic';
 import { extractPdfTextRange } from '../services/pdfTextExtractor';
@@ -41,8 +41,12 @@ interface ReadingSessionState {
 
 function loadLocalSessions(): Record<string, ReadingSession[]> {
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const owner = shelfOwner();
+    const raw = localStorage.getItem(shelfKey(LOCAL_STORAGE_KEY)) ??
+      (owner === DEVICE_READER ? null : localStorage.getItem(LOCAL_STORAGE_KEY));
+    return Object.fromEntries(Object.entries<ReadingSession[]>(JSON.parse(raw || '{}')).map(
+      ([id, list]) => [id, Array.isArray(list) ? list.filter(s => s?.user_id === owner) : []]
+    ));
   } catch {
     return {};
   }
@@ -50,16 +54,14 @@ function loadLocalSessions(): Record<string, ReadingSession[]> {
 
 function saveLocalSessions(data: Record<string, ReadingSession[]>) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(shelfKey(LOCAL_STORAGE_KEY), JSON.stringify(data));
   } catch (err) {
     console.warn('Could not persist reading sessions to localStorage:', err);
   }
 }
 
 function isLiveUser(): boolean {
-  if (isSupabaseDemoMode) return false;
-  const user = useAuthStore.getState().user;
-  return Boolean(user && !user.id.startsWith('demo-'));
+  return !usesLocalShelf();
 }
 
 const byEndedDesc = (a: ReadingSession, b: ReadingSession) => Date.parse(b.ended_at) - Date.parse(a.ended_at);
@@ -124,12 +126,12 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
     try {
       const { data } = await supabase.auth.getSession();
       const userId = data.session?.user.id;
-      if (!userId) return false;
+      if (!userId || userId !== shelfOwner()) return false;
       // A boundary edit may land while an earlier upsert is in flight. Keep syncing the latest
       // local version instead of clearing its pending flag after the stale write completes.
       for (let attempt = 0; attempt < 5; attempt++) {
         const session = find(sessionId);
-        if (!session) return false;
+        if (!session || session.user_id !== userId) return false;
         const snapshot = JSON.stringify(toRemoteRow(session, userId));
         const { error } = await supabase.from('reading_sessions').upsert(toRemoteRow(session, userId));
         if (error) {
@@ -161,6 +163,7 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
     generatingIds: {},
 
     fetchSessions: async (bookId) => {
+      const owner = shelfOwner();
       const local = get().sessionsByBookId[bookId] ?? [];
       if (!isLiveUser()) return local;
 
@@ -170,6 +173,7 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
           .select(REMOTE_COLUMNS)
           .eq('book_id', bookId)
           .order('ended_at', { ascending: false });
+        if (owner !== shelfOwner()) return [];
         if (error || !data) {
           if (error) console.warn('Could not fetch reading sessions, using local copy:', error.message);
           return local;
@@ -230,7 +234,7 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
 
       const session: ReadingSession = {
         id: draft.id,
-        user_id: useAuthStore.getState().user?.id ?? 'demo-artist-01',
+        user_id: shelfOwner(),
         book_id: draft.bookId,
         started_at: draft.startedAt,
         ended_at: draft.endedAt,
@@ -330,6 +334,8 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
         return 'failed';
       };
 
+      // Local reading never sends an excerpt, title, or file to the recap service.
+      if (!live) return fail('unsupported', 'Online recaps are unavailable for device-only books.');
       setGenerating(sessionId, true);
       try {
         let accessToken: string | undefined;
@@ -435,3 +441,5 @@ export const useReadingSessionStore = create<ReadingSessionState>((set, get) => 
     },
   };
 });
+
+onShelfChange(() => useReadingSessionStore.setState({ sessionsByBookId: loadLocalSessions(), generatingIds: {} }));

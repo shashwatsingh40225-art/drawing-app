@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Outlet, useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
+import { ReadingShell } from '../library/ReadingShell';
 import { Navigation } from '../Navigation';
 import { ConcentricPortal } from '../ConcentricPortal';
 import { PPModeOverlay } from '../../features/ppMode/PPModeOverlay';
@@ -24,8 +25,6 @@ export function AppLayout() {
   const isProtectedRoute =
     location.pathname.startsWith('/my-art') ||
     location.pathname.startsWith('/sketchbook') || // legacy redirect still protected
-    location.pathname.startsWith('/library') ||
-    location.pathname.startsWith('/reader') ||
     location.pathname.startsWith('/upload');
 
   // The Reader owns its whole screen — its toolbar already covers Back/Bookmark/Tools
@@ -60,7 +59,7 @@ export function AppLayout() {
             color: 'var(--color-primary)',
           }}
         >
-          Opening Kin Studio...
+          Opening Kin…
         </div>
       </div>
     );
@@ -69,6 +68,10 @@ export function AppLayout() {
   // If visiting a protected route while unauthenticated, don't flash content before redirect
   if (!user && isProtectedRoute) {
     return null;
+  }
+
+  if (location.pathname === '/' || location.pathname.startsWith('/library')) {
+    return <ReadingShell><Outlet /></ReadingShell>;
   }
 
   return (
@@ -128,7 +131,7 @@ export function AppLayout() {
         </div>
       </footer>}
 
-      <PPModeOverlay />
+      {!isReaderRoute && <PPModeOverlay />}
     </div>
   );
 }

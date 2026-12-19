@@ -1,7 +1,7 @@
 import { create } from 'zustand';
-import { supabase, isSupabaseDemoMode } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
 import { Bookmark, BookmarkColor } from '../types/book';
-import { useAuthStore } from './authStore';
+import { shelfKey, shelfOwner, onShelfChange, readShelfRows, usesLocalShelf as isDemoArtist } from '../services/readingShelf';
 
 const LOCAL_STORAGE_KEY = 'kin_bookmarks_cache';
 
@@ -25,27 +25,15 @@ interface BookmarkState {
 }
 
 function loadLocalBookmarks(): Bookmark[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  return readShelfRows<Bookmark>(LOCAL_STORAGE_KEY);
 }
 
 function saveLocalBookmarks(bookmarks: Bookmark[]) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(bookmarks));
+    localStorage.setItem(shelfKey(LOCAL_STORAGE_KEY), JSON.stringify(bookmarks));
   } catch (err) {
     console.warn('Could not save bookmarks to localStorage:', err);
   }
-}
-
-function isDemoArtist(): boolean {
-  if (isSupabaseDemoMode) return true;
-  const user = useAuthStore.getState().user;
-  if (!user || user.id.startsWith('demo-')) return true;
-  return false;
 }
 
 export const useBookmarkStore = create<BookmarkState>((set, get) => ({
@@ -53,6 +41,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
   loading: false,
 
   fetchBookmarks: async (bookId: string) => {
+    const owner = shelfOwner();
     set({ loading: true });
 
     if (isDemoArtist()) {
@@ -67,6 +56,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
         .eq('book_id', bookId)
         .order('page_number', { ascending: true });
 
+      if (owner !== shelfOwner()) return;
       if (error) {
         console.warn('Fetch bookmarks error:', error.message);
         set({ loading: false });
@@ -99,6 +89,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
   },
 
   addBookmark: async (bookId, pageNumber, label = '', color = 'accent', epubCfi = null) => {
+    const owner = shelfOwner();
     const now = new Date().toISOString();
     const newId =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -110,7 +101,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
     if (isDemoArtist()) {
       const newBm: Bookmark = {
         id: newId,
-        user_id: useAuthStore.getState().user?.id || 'demo-artist-01',
+        user_id: owner,
         book_id: bookId,
         page_number: pageNumber,
         label: displayLabel,
@@ -126,10 +117,11 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      if (shelfOwner() !== owner || (user && user.id !== owner)) return null;
       if (!user) {
         const newBm: Bookmark = {
           id: newId,
-          user_id: 'demo-artist-01',
+          user_id: owner,
           book_id: bookId,
           page_number: pageNumber,
           label: displayLabel,
@@ -155,6 +147,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
         })
         .select()
         .single();
+      if (shelfOwner() !== owner) return null;
 
       if (error) {
         console.warn('Insert bookmark error, saving locally:', error.message);
@@ -179,10 +172,11 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
       saveLocalBookmarks(all);
       return data;
     } catch (err) {
+      if (shelfOwner() !== owner) return null;
       console.warn('Add bookmark error, saving locally:', err);
       const newBm: Bookmark = {
         id: newId,
-        user_id: 'demo-artist-01',
+        user_id: owner,
         book_id: bookId,
         page_number: pageNumber,
         label: displayLabel,
@@ -202,7 +196,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
     set({ bookmarks: next });
     saveLocalBookmarks(next);
 
-    if (isSupabaseDemoMode) return;
+    if (isDemoArtist()) return;
 
     try {
       await supabase.from('bookmarks').delete().eq('id', id);
@@ -218,7 +212,7 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
     set({ bookmarks: next });
     saveLocalBookmarks(next);
 
-    if (isSupabaseDemoMode) return;
+    if (isDemoArtist()) return;
 
     try {
       await supabase.from('bookmarks').update(updates).eq('id', id);
@@ -227,3 +221,5 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => ({
     }
   },
 }));
+
+onShelfChange(() => useBookmarkStore.setState({ bookmarks: loadLocalBookmarks(), loading: false }));
