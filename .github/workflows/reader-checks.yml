@@ -53,6 +53,7 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
           python scripts/verify-reading-room.py
+          python scripts/verify-art-and-reading.py
           if [ "$KIN_ENGINE" = "chromium" ]; then
             python scripts/qa/reader-passages.py http://127.0.0.1:4173
             python scripts/verify-pdf-reading.py --base-url http://127.0.0.1:4173

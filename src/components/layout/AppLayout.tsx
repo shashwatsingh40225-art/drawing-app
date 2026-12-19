@@ -12,25 +12,17 @@ export function AppLayout() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    initialize();
-    try {
-      localStorage.removeItem('kin_art_room_board_cache');
-      localStorage.removeItem('kin_art_room_items_cache');
-    } catch {
-      // ignore storage access errors in restricted environments
-    }
+    void initialize();
   }, [initialize]);
 
-  // Auth guard: Protect personal art, library, reader, and upload routes
-  const isProtectedRoute =
-    location.pathname.startsWith('/my-art') ||
-    location.pathname.startsWith('/sketchbook') || // legacy redirect still protected
-    location.pathname.startsWith('/upload');
+  const path = location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  // The public art index and archive don't grant access to private studio data.
+  const isProtectedRoute = /^\/(my-art|sketchbook|upload|art\/studio)(\/|$)/.test(path);
 
   // The Reader owns its whole screen — its toolbar already covers Back/Bookmark/Tools
   // navigation, so the global header/bottom-nav/footer would only double up on chrome
   // and eat into the reading area (most costly on a phone-height viewport).
-  const isReaderRoute = location.pathname.startsWith('/reader/');
+  const isReaderRoute = path.startsWith('/reader/');
 
   useEffect(() => {
     if (!loading && !user && isProtectedRoute) {
@@ -70,8 +62,8 @@ export function AppLayout() {
     return null;
   }
 
-  if (location.pathname === '/' || location.pathname.startsWith('/library')) {
-    return <ReadingShell><Outlet /></ReadingShell>;
+  if (path === '/' || path === '/library' || path.startsWith('/library/') || path === '/art') {
+    return <ReadingShell active={path === '/art' ? 'art' : 'reading'}><Outlet /></ReadingShell>;
   }
 
   return (
@@ -82,7 +74,7 @@ export function AppLayout() {
       </main>
 
       {/* Global Studio Footer */}
-      {!isReaderRoute && <footer
+      {!isReaderRoute && <footer className="studio-footer"
         style={{
           borderTop: '1px solid var(--color-border)',
           backgroundColor: 'var(--color-surface)',

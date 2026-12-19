@@ -2,7 +2,7 @@
 
 A personal reading room for DRM-free EPUBs and PDFs. Open the shelf, choose a book, and come back to the same place. Kin’s original ink drawings appear on the covers of two included samples, not over the text.
 
-[See the reading-room design and before/after screens](docs/reading-room/README.md) · [PDF controls and test cases](docs/reading-room/pdf-reading.md)
+[See Reading room and Art collection on a phone](docs/reading-room/reading-and-art.webp) · [See the reading-room design and before/after screens](docs/reading-room/README.md) · [PDF controls and test cases](docs/reading-room/pdf-reading.md)
 
 ## Run the web app
 
@@ -18,6 +18,7 @@ Open the local address Vite prints. Both `/` and `/library` open the library. **
 - **EPUB:** move between chapters or screenfuls, change appearance, search, select a passage, save it, and return to its exact location. A section count is not a page count.
 - **PDF:** follow outlines and in-document links, jump to a page, search selectable text, and return from a reference jump. Image-only scans do not gain an OCR text layer.
 - **On the shelf:** resume the last book, search titles/authors/tags, filter by format, sort and edit book details.
+- **Art collection:** choose **Art collection** in the header for the public Kin Archive and private My Art. Your existing uploads, collections and studio overview remain in the art area. The home screen still opens the reading room.
 - **Sign-in:** a configured Supabase account has its own shelf, separate from the device shelf. Configuration is documented in `.env.example`. Never put a service-role key or a server-only API key in a browser-exposed `VITE_*` variable. Historical studio routes and existing cloud data are preserved.
 
 ## Verify a change

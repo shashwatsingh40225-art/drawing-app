@@ -14,6 +14,8 @@ export const LoginScreen: React.FC = () => {
   const location = useLocation();
   const returnUrl = (location.state as { from?: string } | null)?.from || '/library';
 
+  const artRequest = /^\/(my-art|sketchbook|upload|art\/studio)(\/|$)/i.test(returnUrl);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearError();
@@ -100,10 +102,10 @@ export const LoginScreen: React.FC = () => {
             marginBottom: '20px',
           }}
         >
-          Open your account library
+          {artRequest ? 'Sign in to My Art' : 'Open your account library'}
         </h2>
 
-        <p style={{ marginBottom: 18, fontSize: 14 }}>Your account library is separate from books saved on this device.</p>
+        <p style={{ marginBottom: 18, fontSize: 14 }}>{artRequest ? 'Your drawings and collections are private.' : 'Your account library is separate from books saved on this device.'}</p>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           <div>
             <label

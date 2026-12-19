@@ -63,7 +63,9 @@ export const Navigation: React.FC<NavigationProps> = () => {
 
   // Active section detectors
   const isHomeActive = currentPath === '/';
-  const isArtActive = 
+  const isArtActive =
+    currentPath === '/art/studio' ||
+    currentPath === '/upload' ||
     currentPath === '/my-art' || 
     currentPath.startsWith('/my-art/') || 
     currentPath === '/sketchbook' || 
@@ -124,7 +126,7 @@ export const Navigation: React.FC<NavigationProps> = () => {
   // Primary 3-item navigation model: Home, Art, Reading
   const primaryNavItems = [
     { name: 'Home', path: '/', icon: Home, isActive: isHomeActive },
-    { name: 'Art', path: '/my-art', icon: Palette, isActive: isArtActive },
+    { name: 'Art', path: '/art', icon: Palette, isActive: isArtActive },
     { name: 'Reading', path: '/library', icon: BookOpen, isActive: isReadingActive },
   ];
 
@@ -563,7 +565,7 @@ export const Navigation: React.FC<NavigationProps> = () => {
               }}
             >
               <Link
-                to="/my-art"
+                to="/art"
                 onClick={() => setMenuOpen(false)}
                 aria-current={isArtActive ? 'page' : undefined}
                 style={{
@@ -739,7 +741,7 @@ export const Navigation: React.FC<NavigationProps> = () => {
           <span>Home</span>
         </Link>
         <Link
-          to="/my-art"
+          to="/art"
           className={`mobile-bottom-nav-item ${isArtActive ? 'active' : ''}`}
           aria-current={isArtActive ? 'page' : undefined}
           aria-label="Art"
