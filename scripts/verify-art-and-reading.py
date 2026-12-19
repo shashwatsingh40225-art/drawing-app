@@ -44,8 +44,15 @@ def check(browser, name, width, height):
     sample.click()
     expect(page.frame_locator("iframe").first.get_by_role("heading", name="Before the Shutters")).to_be_visible()
     page.get_by_role("button", name="Show reading controls").click()
-    page.get_by_role("button", name="Next page").click()
-    expect(page.frame_locator("iframe").first.get_by_role("heading", name="A Window Seat")).to_be_visible()
+    # A chapter can occupy more than one screen, depending on engine and text metrics.
+    # Pick it explicitly; this check is about returning from art, not page geometry.
+    page.get_by_role("button", name="Tools", exact=True).click()
+    page.get_by_role("button", name="Chapters", exact=True).click()
+    page.get_by_role("button", name=re.compile("A Window Seat")).click()
+    expect(page.frame_locator("iframe").first.get_by_role("heading", name="A Window Seat")).to_be_visible(timeout=20000)
+    show = page.get_by_role("button", name="Show reading controls")
+    if show.is_visible():
+        show.click()
     page.get_by_role("link", name="Return to library").click()
     expect(page.get_by_role("link", name="Continue reading")).to_be_visible()
     art.click()
