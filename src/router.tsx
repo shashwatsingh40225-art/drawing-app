@@ -28,6 +28,9 @@ import { lazy, Suspense } from 'react';
 const ReaderScreen = lazy(() => import('./screens/ReaderScreen').then(m => ({ default: m.ReaderScreen })));
 import { ArchiveScreen } from './screens/ArchiveScreen';
 
+const ArtCollectionScreen = lazy(() => import('./screens/ArtCollectionScreen').then(m => ({ default: m.ArtCollectionScreen })));
+const StudioOverview = lazy(() => import('./screens/HomeScreen').then(m => ({ default: m.HomeScreen })));
+
 export const router = createBrowserRouter([
   {
     path: '/login',
@@ -82,11 +85,10 @@ export const router = createBrowserRouter([
           </ErrorBoundary>
         ),
       },
-      // Kin Archive
+      { path: 'art', element: <Suspense fallback={<div role="status" className="kr-empty">Opening art collection…</div>}><ArtCollectionScreen /></Suspense> },
+      { path: 'art/studio', element: <Suspense fallback={<div role="status" className="kr-empty">Opening studio…</div>}><StudioOverview /></Suspense> },
       { path: 'archive', element: <ArchiveScreen /> },
-      // Redirect old /art-room routes to /
-      { path: 'art-room', element: <Navigate to="/" replace /> },
-      { path: 'art-room/*', element: <Navigate to="/" replace /> },
+      { path: 'art-room/*', element: <Navigate to="/art" replace /> },
       // Redirect old /discover routes away
       { path: 'discover', element: <Navigate to="/" replace /> },
       { path: 'discover/*', element: <Navigate to="/" replace /> },

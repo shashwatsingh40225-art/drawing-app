@@ -1,7 +1,7 @@
 {
   "name": "Kin Reader",
   "short_name": "Kin",
-  "description": "A personal reading room for EPUB and PDF books.",
+  "description": "A personal reading room for EPUB and PDF books, with a companion art collection.",
   "start_url": "/library",
   "scope": "/",
   "display": "standalone",

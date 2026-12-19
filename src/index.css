@@ -872,6 +872,9 @@ button:focus:not(:focus-visible) {
   .screen-with-bottom-nav {
     padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px)) !important;
   }
+  .studio-footer {
+    margin-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* Book Reader Viewport Safety & Scaling */

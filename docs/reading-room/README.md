@@ -1,6 +1,6 @@
 # Kin Reader: one shelf, one place to return to
 
-The previous front door said **“Your private art home.”** Its library was behind sign-in; its demo “books” pointed at artwork JPEGs. This change makes the product a reader without deleting anyone’s art or moving a database. The public landing route and the installed app’s `/library` route are the same shelf. Historical studio URLs still resolve, but are not promoted in the reading experience.
+The previous front door said **“Your private art home.”** Its library was behind sign-in; its demo “books” pointed at artwork JPEGs. This change makes the product a reader without deleting anyone’s art or moving a database. The public landing route and the installed app’s `/library` route are the same shelf. Reading remains the launch destination. The **Art collection** link in the header leads to the public Kin Archive and private My Art, including the restored studio overview. Historical studio URLs still resolve.
 
 [Before · desktop](before-entry.webp) · [After · desktop](shelf-1280.webp) · [After · phone](shelf-390.webp) · [Inside an EPUB](epub-phone.webp) · [A PDF search result](pdf-result.webp)
 
